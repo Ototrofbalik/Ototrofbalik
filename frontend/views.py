@@ -11,6 +11,7 @@ from backend import services
 from backend.analytics.bottleneck import analyze_bottlenecks, compare_results
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import from_to_matrix, station_time_queue, station_time_utilization
+from backend.analytics.kpi_labels import kpi_label
 from backend.config import get_settings
 from backend.layout import editing
 from backend.layout.validation import validate_layout
@@ -26,8 +27,11 @@ from backend.schemas import (
     Workstation,
 )
 from backend.spaghetti.chart import before_after_figure, heatmap_figure, layout_figure, spaghetti_figure
-from frontend import ai_panel, state
+from frontend import ai_panel, labels, state
 from frontend.state import Ctx
+
+# Alt paneli varsayılan daraltılmış gösterilen sayfalar (KPI tekrarı olmasın; panel yine erişilebilir).
+COMPACT_BOTTOM = {"AI Engineer", "Reports", "Settings"}
 
 NO_PROJECT = "Aktif proje yok. Üst çubuktan veya Settings sayfasından 'Demo yükle' ile başlayın."
 
@@ -83,23 +87,23 @@ def dashboard(ctx: Ctx) -> None:
     else:
         c[2].metric("Verim", "—")
         c[3].metric("Ort. çevrim süresi", "—")
-    left, right = st.columns(2)
-    with left:
-        _chart(layout_figure(p.layout, val.issues), "dash_layout")
-    with right:
-        _chart(spaghetti_figure(p.layout, routes, flow), "dash_spag")
+    # Alt alta: yan yana iki kat planı dar ekranda okunamayacak kadar sıkışıyor.
+    _chart(layout_figure(p.layout, val.issues), "dash_layout")
+    _chart(spaghetti_figure(p.layout, routes, flow), "dash_spag")
     if ctx.sim:
         bn = analyze_bottlenecks(ctx.sim)
         st.markdown("**Darboğaz analizi**")
-        for f in bn["findings"]:
-            st.write(f"- {f}")
-        fig = go.Figure(go.Bar(x=[s.station_id for s in ctx.sim.stations],
+        st.markdown("\n".join(f"- {f}" for f in labels.bottleneck_findings(bn, p.layout)))
+        names = labels.station_names(p.layout)
+        fig = go.Figure(go.Bar(x=[names.get(s.station_id, s.station_id) for s in ctx.sim.stations],
                                y=[s.utilization * 100 for s in ctx.sim.stations]))
         fig.update_layout(title="İstasyon kullanımı (%)", margin={"t": 40, "b": 30})
         _chart(fig, "dash_util")
     if ctx.opt:
         _, o = ctx.opt
-        st.caption(f"Son optimizasyon: {len(o.alternatives)} alternatif, en iyi: {o.best_alternative_id or 'yok'}.")
+        best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
+        st.caption(f"Son optimizasyon: {len(o.alternatives)} alternatif, en iyi: "
+                   f"{labels.alt_label(best) if best else 'yok'}.")
 
 
 # --------------------------------------------------------------------------- Layout Designer
@@ -126,6 +130,10 @@ def layout_designer(ctx: Ctx) -> None:
             st.write(f"{'🔴' if i.severity.value == 'error' else '🟡'} **{i.code}** — {i.message}")
     tabs = st.tabs(["İstasyon ekle", "Taşı / döndür", "Sil"])
     ids = [s.id for s in draft.workstations]
+    names = labels.station_names(draft)
+
+    def station_option(sid: str) -> str:
+        return f"{names.get(sid, sid)} ({sid})"
 
     def apply(new_layout, msg: str) -> None:
         st.session_state["draft_layout"] = new_layout
@@ -134,27 +142,28 @@ def layout_designer(ctx: Ctx) -> None:
 
     with tabs[0], st.form("add_ws"):
         c = st.columns(4)
-        nid = c[0].text_input("id", key="add_id")
-        nname = c[1].text_input("ad", key="add_name")
-        kind = c[2].selectbox("tür", [k.value for k in StationKind], index=1, key="add_kind")
-        rot = c[3].selectbox("dönüş (°)", [r.value for r in Rotation], key="add_rot")
+        nid = c[0].text_input("Kod", key="add_id")
+        nname = c[1].text_input("Ad", key="add_name")
+        kind = c[2].selectbox("Tür", [k.value for k in StationKind], index=1, key="add_kind",
+                              format_func=lambda k: labels.STATION_KIND.get(k, k))
+        rot = c[3].selectbox("Dönüş (°)", [r.value for r in Rotation], key="add_rot")
         c = st.columns(4)
         x = c[0].number_input("x (m)", value=0.0, key="add_x")
         y = c[1].number_input("y (m)", value=0.0, key="add_y")
-        w = c[2].number_input("genişlik (m)", min_value=0.1, value=4.0, key="add_w")
-        ln = c[3].number_input("uzunluk (m)", min_value=0.1, value=3.0, key="add_l")
+        w = c[2].number_input("Genişlik (m)", min_value=0.1, value=4.0, key="add_w")
+        ln = c[3].number_input("Uzunluk (m)", min_value=0.1, value=3.0, key="add_l")
         c = st.columns(4)
-        proc = c[0].number_input("işlem süresi (s)", min_value=0.0, value=60.0, key="add_proc")
-        cap = c[1].number_input("kapasite", min_value=1, value=1, step=1, key="add_cap")
-        inx = c[2].number_input("giriş ofset x", value=-1.0, key="add_inx")
-        outx = c[3].number_input("çıkış ofset x", value=1.0, key="add_outx")
+        proc = c[0].number_input("İşlem süresi (s)", min_value=0.0, value=60.0, key="add_proc")
+        cap = c[1].number_input("Kapasite", min_value=1, value=1, step=1, key="add_cap")
+        inx = c[2].number_input("Giriş ofseti x (m)", value=-1.0, key="add_inx")
+        outx = c[3].number_input("Çıkış ofseti x (m)", value=1.0, key="add_outx")
         if st.form_submit_button("Ekle"):
             try:
                 ws = Workstation(id=nid.strip(), name=nname.strip() or nid.strip(), kind=StationKind(kind), x=x, y=y,
                                  width=w, length=ln, rotation=Rotation(rot), processing_time_s=proc, capacity=int(cap),
                                  input_offset=Point(x=inx, y=0.0), output_offset=Point(x=outx, y=0.0))
                 if not ws.id:
-                    raise ValueError("id boş olamaz.")
+                    raise ValueError("Kod boş olamaz.")
                 apply(editing.add_workstation(draft, ws), f"'{ws.id}' eklendi.")
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Ekleme başarısız: {state.explain_error(exc)}")
@@ -163,12 +172,12 @@ def layout_designer(ctx: Ctx) -> None:
         if not movable:
             st.info("Taşınabilir istasyon yok.")
         else:
-            sid = st.selectbox("İstasyon", [s.id for s in movable], key="mv_sid")
+            sid = st.selectbox("İstasyon", [s.id for s in movable], key="mv_sid", format_func=station_option)
             cur = draft.station(sid)
             c = st.columns(3)
             mx = c[0].number_input("x (m)", value=float(cur.x), key=f"mv_x_{sid}")
             my = c[1].number_input("y (m)", value=float(cur.y), key=f"mv_y_{sid}")
-            mr = c[2].selectbox("dönüş (°)", [r.value for r in Rotation],
+            mr = c[2].selectbox("Dönüş (°)", [r.value for r in Rotation],
                                 index=[r.value for r in Rotation].index(cur.rotation.value), key=f"mv_r_{sid}")
             if st.button("Uygula", key="mv_apply"):
                 try:
@@ -179,7 +188,7 @@ def layout_designer(ctx: Ctx) -> None:
         if not ids:
             st.info("İstasyon yok.")
         else:
-            sid = st.selectbox("Silinecek istasyon", ids, key="del_sid")
+            sid = st.selectbox("Silinecek istasyon", ids, key="del_sid", format_func=station_option)
             used = [pr.name for pr in p.products if any(s.station_id == sid for s in pr.route)]
             if used:
                 st.warning(f"'{sid}' şu ürün rotalarında kullanılıyor: {', '.join(used)}. Silme engellendi.")
@@ -214,30 +223,32 @@ def process_flow(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
     routes, flow = state.flow_bundle(p)
+    names = labels.station_names(p.layout)
     st.markdown("**Ürün rotaları**")
-    st.dataframe([{"ürün": pr.name, "varış/saat": pr.arrival_rate_per_hour, "parti": pr.batch_size,
-                   "rota": " → ".join(s.station_id for s in pr.route)} for pr in p.products], hide_index=True)
+    st.dataframe([{"Ürün": pr.name, "Varış/saat": pr.arrival_rate_per_hour, "Parti": pr.batch_size,
+                   "Rota": " → ".join(names.get(s.station_id, s.station_id) for s in pr.route)} for pr in p.products], hide_index=True)
     c = st.columns(4)
     c[0].metric("D_total (m/saat)", f"{flow.total_distance_m_per_hour:.1f}")
     c[1].metric("Ürün başına (m)", f"{flow.distance_per_unit_m:.2f}")
     c[2].metric("Operatör yürüyüşü (m/sa)", f"{flow.operator_walking_m_per_hour:.1f}")
     c[3].metric("Forklift (m/sa)", f"{flow.forklift_m_per_hour:.1f}")
-    st.caption(f"Rota modu: {flow.mode}. Taşıma süresi: {flow.transport_time_s_per_hour:.1f} s/saat. "
+    st.caption(f"Rota modu: {'koridor ağı' if flow.mode == 'network' else flow.mode}. Taşıma süresi: {flow.transport_time_s_per_hour:.1f} s/saat. "
                + ("Taşıma maliyeti: "
                   f"{flow.material_handling_cost_per_hour:.2f}/saat." if flow.material_handling_cost_per_hour is not None
                   else "Taşıma maliyeti hesaplanamadı (maliyet verisi yok)."))
     st.markdown("**From-To tablosu**")
-    st.dataframe([{"nereden": c.from_id, "nereye": c.to_id, "hareket/sa": c.moves_per_hour, "mesafe (m)": c.distance_m,
+    st.dataframe([{"Nereden": names.get(c.from_id, c.from_id), "Nereye": names.get(c.to_id, c.to_id), "Hareket/sa": c.moves_per_hour, "Mesafe (m)": c.distance_m,
                    "m/saat": c.metres_per_hour} for c in flow.cells], hide_index=True)
     st.markdown("**From-To ısı haritası**")
-    labels = {"moves": "Hareket sıklığı (hareket/sa)", "metres": "Taşıma yükü (m/sa)", "distance": "Mesafe (m)"}
-    value = st.radio("Gösterilen değer", list(labels), format_func=labels.get, horizontal=True, key="pf_value")
+    value_labels = {"moves": "Hareket sıklığı (hareket/sa)", "metres": "Taşıma yükü (m/sa)", "distance": "Mesafe (m)"}
+    value = st.radio("Gösterilen değer", list(value_labels), format_func=value_labels.get, horizontal=True, key="pf_value")
     ok, fig = state.guarded("From-To ısı haritası", lambda: from_to_figure(
         from_to_matrix(p.layout, flow, order=route_order(p)), value))
     if ok:
         _chart(fig, "pf_matrix")
     if routes.unreachable:
-        st.error("Ulaşılamayan rotalar: " + "; ".join(f"{a}→{b} ({v})" for a, b, v in routes.unreachable))
+        st.error("Ulaşılamayan rotalar: " + "; ".join(
+            f"{names.get(a, a)}→{names.get(b, b)} ({labels.vehicle_label(v)})" for a, b, v in routes.unreachable))
 
 
 # --------------------------------------------------------------------------- Spaghetti
@@ -248,7 +259,7 @@ def spaghetti(ctx: Ctx) -> None:
     assert p is not None
     routes, flow = state.flow_bundle(p)
     vehicles = st.multiselect("Araçlar", [v.value for v in VehicleType], default=[v.value for v in VehicleType],
-                              key="sp_veh")
+                              key="sp_veh", format_func=labels.vehicle_label)
     sel = {VehicleType(v) for v in vehicles} or None
     tab1, tab2 = st.tabs(["Spaghetti", "Isı haritası"])
     with tab1:
@@ -259,10 +270,12 @@ def spaghetti(ctx: Ctx) -> None:
         _, o = ctx.opt
         best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
         if best:
-            st.markdown("**Önce / sonra (en iyi alternatif)**")
+            st.markdown(f"**Önce / sonra (en iyi alternatif: {labels.alt_label(best)})**")
             edges = p.flow_edges or derive_flow_edges(p)
-            _chart(before_after_figure((p.layout, routes, flow),
-                                       (best.layout, compute_routes(best.layout, edges), best.flow)), "sp_ba")
+            # Alt grafik başlıkları dar; algoritma adı üstteki satırda.
+            after = best.layout.model_copy(update={"name": labels.alt_label(best).split(" (")[0]})
+            _chart(before_after_figure((p.layout.model_copy(update={"name": "Mevcut"}), routes, flow),
+                                       (after, compute_routes(best.layout, edges), best.flow)), "sp_ba")
 
 
 # --------------------------------------------------------------------------- Simulation
@@ -275,11 +288,13 @@ def _sim_heatmaps(p, sim) -> None:
     stat = c[1].radio("Kuyruk değeri", ["avg", "max"], horizontal=True, key="hm_stat",
                       format_func=lambda x: "Ortalama kuyruk" if x == "avg" else "En büyük kuyruk")
     ok, fig = state.guarded("Doluluk ısı haritası", lambda: time_grid_figure(
-        station_time_utilization(sim, p.layout, bin_min * 60.0), "Saatlik doluluk"))
+        station_time_utilization(sim, p.layout, bin_min * 60.0),
+        "Saatlik doluluk" if bin_min == 60 else f"Doluluk ({bin_min} dakikalık dilimler)"))
     if ok:
         _chart(fig, "sim_hm_util")
     ok, fig = state.guarded("Kuyruk ısı haritası", lambda: time_grid_figure(
-        station_time_queue(sim, p.layout, bin_min * 60.0, stat), "Saatlik kuyruk"))
+        station_time_queue(sim, p.layout, bin_min * 60.0, stat),
+        "Saatlik kuyruk" if bin_min == 60 else f"Kuyruk ({bin_min} dakikalık dilimler)"))
     if ok:
         _chart(fig, "sim_hm_queue")
 
@@ -299,9 +314,9 @@ def simulation(ctx: Ctx) -> None:
         res_inputs = []
         for r in base.resources:
             cc = st.columns(2)
-            cnt = cc[0].number_input(f"{r.vehicle.value} adedi", min_value=0, value=int(r.count), step=1,
+            cnt = cc[0].number_input(f"{labels.vehicle_label(r.vehicle)} adedi", min_value=0, value=int(r.count), step=1,
                                      key=f"sim_cnt_{r.vehicle.value}")
-            spd = cc[1].number_input(f"{r.vehicle.value} hızı (m/s)", min_value=0.1, value=float(r.speed_mps),
+            spd = cc[1].number_input(f"{labels.vehicle_label(r.vehicle)} hızı (m/s)", min_value=0.1, value=float(r.speed_mps),
                                      key=f"sim_spd_{r.vehicle.value}")
             res_inputs.append((r, int(cnt), spd))
         go_ = st.form_submit_button("Simülasyonu çalıştır")
@@ -326,20 +341,23 @@ def simulation(ctx: Ctx) -> None:
     c[1].metric("Tamamlanan", k.completed)
     c[2].metric("Ort. çevrim (s)", f"{k.avg_cycle_time_s:.0f}")
     c[3].metric("Ort. WIP", f"{k.avg_wip:.2f}")
-    st.caption(f"Seed {sim.seed}, replikasyon {sim.config.replications}. Modellenmeyenler: {', '.join(sim.not_modelled)}.")
-    for n in sim.notes:
-        st.caption(n)
+    st.caption(f"Seed {sim.seed}, replikasyon {sim.config.replications}.")
+    st.info("\n".join([f"**Modellenmeyenler:** {', '.join(sim.not_modelled)}.", ""]
+                      + [f"- {labels.sim_note(n)}" for n in sim.notes]))
     st.markdown("**İstasyonlar**")
-    st.dataframe([s.model_dump() for s in sim.stations], hide_index=True)
+    st.dataframe(labels.station_rows(sim, p.layout), hide_index=True)
     st.markdown("**Kaynaklar**")
-    st.dataframe([{**r.model_dump(), "vehicle": r.vehicle.value} for r in sim.resources], hide_index=True)
+    st.dataframe(labels.resource_rows(sim), hide_index=True)
     if sim.ci95:
         st.markdown("**%95 güven aralıkları**")
-        st.dataframe([{"kpi": n, **c_.model_dump()} for n, c_ in sim.ci95.items()], hide_index=True)
+        st.dataframe([{"KPI": kpi_label(n), "Ortalama": round(c_.mean, 2), "Alt sınır": round(c_.lo, 2),
+                       "Üst sınır": round(c_.hi, 2), "n": c_.n} for n, c_ in sim.ci95.items()], hide_index=True)
     _sim_heatmaps(p, sim)
     runs = services.list_simulation_runs(p.id)
     with st.expander(f"Çalıştırma geçmişi ({len(runs)})"):
-        st.dataframe(runs, hide_index=True)
+        st.dataframe([{"Kayıt": r["id"], "Layout": r["layout_id"], "Seed": r["seed"], "Replikasyon": r["replications"],
+                       "Verim (adet/saat)": r["throughput_per_hour"], "Olay sayısı": r["event_count"],
+                       "Tarih": r["created_at"][:16].replace("T", " ")} for r in runs], hide_index=True)
 
 
 # --------------------------------------------------------------------------- Digital Twin
@@ -351,7 +369,8 @@ def _twin_scenarios(ctx: Ctx) -> list[tuple[str, object, object]]:
     if ctx.opt is not None and ctx.opt[1].baseline_layout_id == p.layout.id:
         for alt in ctx.opt[1].alternatives:
             if alt.sim is not None:
-                out.append((f"{alt.name} (mesafe %{alt.distance_reduction_pct:.1f} azalma, aynı seed)", alt.layout, alt.sim))
+                out.append((f"{labels.alt_label(alt)} — mesafe %{alt.distance_reduction_pct:.1f} azalma, aynı seed",
+                            alt.layout, alt.sim))
     return out
 
 
@@ -374,11 +393,11 @@ def digital_twin(ctx: Ctx) -> None:
     label, layout, sim = scenarios[labels.index(pick)]
     st.caption("Olay logunun yeniden oynatımıdır (yalnız replikasyon 0). Modellenmeyenler oynatıcıda belirtilir.")
     ok, html_doc = state.guarded("Digital Twin", lambda: render_twin_html(
-        build_twin_data(layout, state.flow_bundle(p, layout)[0], sim, scenario_label=label.split(" (")[0], products=p.products),
+        build_twin_data(layout, state.flow_bundle(p, layout)[0], sim, scenario_label=label.split(" — ")[0], products=p.products),
         f"{p.name} - Digital Twin ({label})"))
     if not ok:
         return
-    st.components.v1.html(html_doc, height=760, scrolling=False)
+    st.components.v1.html(html_doc, height=900, scrolling=True)
     st.download_button("Dijital ikizi HTML olarak indir", data=html_doc.encode("utf-8"),
                        file_name=f"digital_twin_{p.id}.html", mime="text/html", key="twin_dl")
     if st.button("Raporlara kaydet", key="twin_save"):
@@ -399,8 +418,8 @@ def optimization(ctx: Ctx) -> None:
     assert p is not None
     algos = ["simulated_annealing", "swap_search", "local_search", "ortools_assignment"]
     with st.form("opt_form"):
-        c = st.columns(4)
-        algo = c[0].selectbox("Algoritma", algos, key="opt_algo")
+        c = st.columns([2, 1, 1, 1])
+        algo = c[0].selectbox("Algoritma", algos, key="opt_algo", format_func=labels.algo_label)
         iters = c[1].number_input("İterasyon", min_value=1, value=400, step=50, key="opt_iter")
         seed = c[2].number_input("Seed", value=7, step=1, key="opt_seed")
         nalt = c[3].number_input("Alternatif sayısı", min_value=1, max_value=10, value=3, key="opt_nalt")
@@ -419,24 +438,35 @@ def optimization(ctx: Ctx) -> None:
         st.info("Kayıtlı optimizasyon sonucu yok.")
         return
     opt_id, o = ctx.opt
-    st.markdown(f"**Son sonuç (kayıt #{opt_id})** — algoritma: {o.config.algorithm}, seed {o.config.seed}")
-    if o.rationale:
-        st.write(o.rationale)
+    st.markdown(f"**Son sonuç (kayıt #{opt_id})** — algoritma: {labels.algo_label(o.config.algorithm)}, seed {o.config.seed}")
     for n in o.infeasibility_notes:
         st.warning(n)
     if o.target_met is not None:
         (st.success if o.target_met else st.error)(f"Hedef {'sağlandı' if o.target_met else 'sağlanamadı'}.")
     d0 = o.baseline_flow.total_distance_m_per_hour
-    st.dataframe([{"id": a.id, "ad": a.name, "algoritma": a.algorithm, "D_total (m/sa)": a.flow.total_distance_m_per_hour,
-                   "baseline D_total": d0, "geçerli": a.validation.valid, "taşınan": ", ".join(a.moved_station_ids),
-                   "simüle": a.sim is not None} for a in o.alternatives], hide_index=True)
+    names = labels.station_names(p.layout)
+    st.dataframe([{
+        "Alternatif": labels.alt_label(a),
+        "Mesafe azalması (%)": round(a.distance_reduction_pct, 1),
+        "Verim (adet/saat)": f"{a.sim.kpis.throughput_per_hour:.2f}" if a.sim else "simüle edilmedi",
+        "Geçerli": "Evet" if a.validation.valid else "Hayır",
+        "D_total (m/sa)": round(a.flow.total_distance_m_per_hour, 1),
+        "Baseline D_total (m/sa)": round(d0, 1),
+        "Taşınan istasyonlar": ", ".join(names.get(i, i) for i in a.moved_station_ids),
+    } for a in o.alternatives], hide_index=True)
+    if o.rationale:
+        with st.expander("Teknik gerekçe (optimizasyon motorunun açıklaması)"):
+            st.write(o.rationale)
     if not o.alternatives:
         return
-    aid = st.selectbox("Alternatif", [a.id for a in o.alternatives],
-                       index=max(0, [a.id for a in o.alternatives].index(o.best_alternative_id))
-                       if o.best_alternative_id in [a.id for a in o.alternatives] else 0, key="opt_pick")
-    alt = next(a for a in o.alternatives if a.id == aid)
-    _chart(layout_figure(alt.layout, alt.validation.issues), "opt_layout")
+    by_id = {a.id: a for a in o.alternatives}
+    aid = st.selectbox("Alternatif", list(by_id), format_func=lambda i: labels.alt_label(by_id[i]),
+                       index=list(by_id).index(o.best_alternative_id) if o.best_alternative_id in by_id else 0,
+                       key="opt_pick")
+    alt = by_id[aid]
+    st.caption(alt.name)
+    _chart(layout_figure(alt.layout.model_copy(update={"name": labels.alt_label(alt)}), alt.validation.issues),
+           "opt_layout")
     if st.button("Bu alternatifi yeni layout sürümü olarak uygula", key="opt_apply", disabled=not alt.validation.valid):
         ok, lay = state.guarded("Alternatif uygulama", services.apply_optimization_alternative, p.id, opt_id, alt.id)
         if ok:
@@ -463,16 +493,17 @@ def scenario_comparison(ctx: Ctx) -> None:
         best = next((a for a in ctx.opt[1].alternatives if a.id == ctx.opt[1].best_alternative_id), None)
         if best is not None and best.sim is not None:
             st.markdown("**Saatlik doluluk: mevcut / en iyi alternatif (ortak renk ölçeği)**")
-            _occupancy_compare(ctx.sim, p.layout, best.sim, best.layout, "cmp_hm_best", ("Mevcut", best.name))
+            _occupancy_compare(ctx.sim, p.layout, best.sim, best.layout, "cmp_hm_best", ("Mevcut", labels.alt_label(best)))
     runs = services.list_simulation_runs(p.id)
     if len(runs) < 2:
         st.info("Karşılaştırma için en az iki simülasyon kaydı gerekir (farklı layout sürümleri veya parametrelerle).")
         return
-    labels = {r["id"]: f"#{r['id']} — layout {r['layout_id']} — seed {r['seed']} — {r['throughput_per_hour']:.2f}/sa"
-              for r in runs}
+    versions = {v["id"]: f"v{v['version']}" for v in ctx.layout_versions}
+    run_labels = {r["id"]: f"#{r['id']} — {versions.get(r['layout_id'], r['layout_id'])} — seed {r['seed']} — "
+                           f"{r['throughput_per_hour']:.2f}/sa" for r in runs}
     c = st.columns(2)
-    a = c[0].selectbox("Baseline", list(labels), format_func=labels.get, key="cmp_a")
-    b = c[1].selectbox("Senaryo", list(labels), format_func=labels.get, index=len(labels) - 1, key="cmp_b")
+    a = c[0].selectbox("Baseline", list(run_labels), format_func=run_labels.get, key="cmp_a")
+    b = c[1].selectbox("Senaryo", list(run_labels), format_func=run_labels.get, index=len(run_labels) - 1, key="cmp_b")
     if a == b:
         st.warning("Aynı kayıt seçildi.")
         return
@@ -484,8 +515,7 @@ def scenario_comparison(ctx: Ctx) -> None:
         f"Ortak rastgele sayı (CRN): {'evet' if cmp.same_seed else 'HAYIR'} — seed {cmp.seed}, replikasyon {cmp.replications}")
     for n in cmp.notes:
         st.caption(n)
-    st.dataframe([{"KPI": d.name, "birim": d.unit, "baseline": d.baseline, "senaryo": d.scenario, "fark": d.delta_abs,
-                   "fark %": d.delta_pct, "daha iyi": d.better} for d in cmp.deltas], hide_index=True)
+    st.dataframe(labels.comparison_rows(cmp), hide_index=True, height="content")
     _chart(builder.delta_figure(cmp), "cmp_fig")
     st.markdown("**Saatlik doluluk: baseline / senaryo (ortak renk ölçeği)**")
     _occupancy_compare(sa, pa.layout, sb, pb.layout, "cmp_hm_sel", ("Baseline", "Senaryo"))
@@ -515,10 +545,14 @@ def ai_engineer(ctx: Ctx) -> None:
     for role, text in st.session_state.get("chat", [])[-10:]:
         with st.chat_message(role):
             st.markdown(text)
-    st.caption("Sohbet için sağ paneli kullanın.")
+    st.caption("Sohbet için sağ paneli kullanın (kapalıysa üst çubuktaki 'AI paneli' anahtarını açın).")
     tasks = services.list_agent_tasks(p.id)
     st.markdown(f"**Agent görevleri ({len(tasks)})**")
-    st.dataframe(tasks, hide_index=True)
+    if not tasks:
+        st.caption("Henüz agent görevi yok. Sağ paneldeki sohbetten bir istek gönderdiğinizde burada listelenir.")
+        return
+    st.dataframe([{"Görev": t["id"][:8], "İstek": t["user_text"], "Durum": t["status"],
+                   "Araç çağrısı": t["n_tool_calls"]} for t in tasks], hide_index=True)
 
 
 # --------------------------------------------------------------------------- Reports
@@ -558,7 +592,10 @@ def settings_page(ctx: Ctx) -> None:
     st.markdown("**Veritabanı**")
     st.code(s.database_url)
     st.markdown("**Projeler**")
-    st.dataframe(ctx.projects, hide_index=True)
+    st.dataframe([{"Ad": x["name"], "Açıklama": x["description"], "Demo": "Evet" if x["is_demo"] else "Hayır",
+                   "Veri etiketi": x["data_label"], "Layout sürümü": x["layout_versions"],
+                   "Güncellendi": x["updated_at"][:16].replace("T", " "), "Kod": x["id"]} for x in ctx.projects],
+                 hide_index=True)
     if st.button("Demo yükle", key="settings_demo"):
         state.action_load_demo()
         st.rerun()
@@ -573,23 +610,31 @@ PAGE_FUNCS = {
 
 
 # --------------------------------------------------------------------------- alt panel
-def bottom_panel(ctx: Ctx) -> None:
+def bottom_panel(ctx: Ctx, page: str) -> None:
     st.divider()
+    if page in COMPACT_BOTTOM:
+        with st.expander("Alt panel: KPI tabloları, olay logu, karşılaştırma", expanded=False):
+            _bottom_tabs(ctx)
+    else:
+        _bottom_tabs(ctx)
+
+
+def _bottom_tabs(ctx: Ctx) -> None:
     t1, t2, t3 = st.tabs(["KPI tabloları", "Olay logu", "Karşılaştırma sonuçları"])
     with t1:
         if ctx.sim is None:
             st.caption("Simülasyon sonucu yok.")
         else:
-            st.dataframe([{"KPI": n, "değer": v} for n, v in ctx.sim.kpis.model_dump().items()], hide_index=True)
+            st.dataframe(labels.kpi_rows(ctx.sim), hide_index=True, height="content")
     with t2:
-        if ctx.sim is None:
+        if ctx.sim is None or ctx.project is None:
             st.caption("Simülasyon sonucu yok.")
         else:
             types = sorted({e.type.value for e in ctx.sim.events})
-            pick = st.multiselect("Olay tipi", types, key="ev_types")
+            pick = st.multiselect("Olay tipi", types, key="ev_types", format_func=lambda t: labels.EVENT.get(t, t))
             evs = [e for e in ctx.sim.events if not pick or e.type.value in pick][:300]
             st.caption(f"Toplam {len(ctx.sim.events)} olay; ilk {len(evs)} gösteriliyor.")
-            st.dataframe([e.model_dump(mode="json") for e in evs], hide_index=True)
+            st.dataframe(labels.event_rows(evs, ctx.project.layout), hide_index=True)
     with t3:
         if ctx.opt is None or ctx.project is None:
             st.caption("Optimizasyon sonucu yok.")
@@ -600,5 +645,5 @@ def bottom_panel(ctx: Ctx) -> None:
                 st.caption("Karşılaştırılabilir en iyi alternatif/simülasyon yok.")
             else:
                 cmp = compare_results(ctx.sim, best.sim, state.flow_bundle(ctx.project)[1], best.flow, ctx.project)
-                st.dataframe([{"KPI": d.name, "baseline": d.baseline, "senaryo": d.scenario, "fark %": d.delta_pct}
-                              for d in cmp.deltas], hide_index=True)
+                st.caption(f"Baseline: mevcut layout. Senaryo: {labels.alt_label(best)}.")
+                st.dataframe(labels.comparison_rows(cmp), hide_index=True, height="content")

@@ -11,7 +11,7 @@ import streamlit as st
 
 from backend import services
 from backend.config import get_settings
-from frontend import state
+from frontend import labels, state
 
 
 def load_orchestrator() -> Any | None:
@@ -177,7 +177,7 @@ def render_panel(ctx: state.Ctx) -> None:
                 rows = []
                 for t in tasks:
                     for c in services.get_agent_task(t["id"])["tool_calls"]:
-                        rows.append({"görev": t["id"][:8], "araç": c.get("tool"), "durum": c.get("status"),
+                        rows.append({"görev": t["id"][:8], "araç": c.get("tool"), "durum": labels.TOOL_STATUS.get(c.get("status"), c.get("status")),
                                      "süre (ms)": c.get("duration_ms"), "özet": c.get("output_summary", "")})
                 if rows:
                     st.dataframe(rows, hide_index=True)
