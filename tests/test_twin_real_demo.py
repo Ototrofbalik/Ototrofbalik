@@ -16,7 +16,7 @@ from backend.simulation.engine import run_simulation
 from backend.twin import build_twin_data
 from backend.twin.render import render_twin_html
 from backend.twin.schema import VSEG_LOAD, VSEG_TRAVEL, VSEG_UNLOAD
-from tests.test_twin_browser import _node_ok  # noqa: F401  (yeniden kullanım)
+from tests.test_twin_browser import _node_ok, _run
 
 JS = r"""
 const { chromium } = require('playwright');
@@ -99,3 +99,26 @@ def test_real_data_not_truncated_and_in_budget(real):
     _, d, _ = real
     assert d.meta.truncated is False
     assert len(render_twin_html(d, "x").encode()) < 400_000
+
+
+@pytest.mark.parametrize(("w", "h"), [(360, 800), (690, 900)])
+def test_narrow_iframe_layout(real, tmp_path, w, h):
+    if not _node_ok():
+        pytest.skip("node veya playwright yok")
+    _, d, _ = real
+    res = _run(render_twin_html(d, "Demo"), tmp_path, w, h, "0,14400")
+    assert res["errors"] == []
+    assert res["bodyOverflowX"] is False
+    assert all(res["firstScreen"][k] for k in ("stage", "controls", "kpibox")), res["firstScreen"]
+    assert res["consReachable"] is True   # sayfa dikey kaydırılıyor, tutarlılık paneline ulaşılıyor
+    labels = res["states"]["14400"]["labels"]
+    assert [" ".join(x["lines"]) for x in labels] == [s.name for s in d.scene.stations]
+    assert not any(x["cut"] for x in labels)
+    n = len(d.consistency)
+    assert res["cons"]["summary"] == f"{n}/{n} kalem tutuyor ✓"
+    assert res["cons"]["open"] is False
+    for raw in ("util ", "util_", "maxq", "busy_s", "queue_len"):
+        assert raw not in res["cons"]["text"]
+    band = res["band"]
+    assert band.count("boş araç seyri") == 1 and "boş seyir" not in band
+    assert f"{d.meta.teleport_count} görev farklı noktadan başladı" in band

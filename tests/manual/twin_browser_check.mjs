@@ -57,5 +57,27 @@ await page.evaluate((x) => window.__twin.seek(x), tEnd);
 out.panelCompleted = await page.evaluate(() => document.getElementById('k-comp').textContent);
 out.stateEnd = await page.evaluate(() => window.__twin.getState());
 out.bodyOverflowX = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+
+// düzen: ilk ekranda ne var, tutarlılık paneline kullanıcı tekerleğiyle ulaşılıyor mu
+await page.evaluate(() => window.scrollTo(0, 0));
+out.firstScreen = await page.evaluate(() => Object.fromEntries(['stage', 'controls', 'kpibox', 'band'].map(
+  (id) => [id, document.getElementById(id).getBoundingClientRect().bottom <= window.innerHeight + 1])));
+out.cons = await page.evaluate(() => {
+  const d = document.querySelector('#cons details');
+  return { open: !!d && d.open, summary: d ? d.querySelector('summary').textContent : '',
+           text: document.getElementById('cons').textContent, alert: document.getElementById('cons-alert').innerText };
+});
+out.band = await page.evaluate(() => document.getElementById('band').textContent);
+const inView = () => page.evaluate(() => {
+  const r = document.getElementById('cons').getBoundingClientRect();
+  return r.height > 0 && r.top >= 0 && r.top < window.innerHeight;
+});
+await page.mouse.move(+W - 100, +H / 2);
+out.consReachable = await inView();
+for (let i = 0; i < 30 && !out.consReachable; i++) {
+  await page.mouse.wheel(0, 150);
+  await page.waitForTimeout(60);
+  out.consReachable = await inView();
+}
 await browser.close();
 console.log(JSON.stringify(out));
