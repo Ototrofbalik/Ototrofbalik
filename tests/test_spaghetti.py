@@ -4,6 +4,7 @@ import math
 import plotly.graph_objects as go
 import pytest
 
+from backend import theme
 from backend.demo.demo_factory import build_demo_project
 from backend.layout.editing import move_workstation
 from backend.routing.engine import compute_flow_metrics, compute_routes, derive_flow_edges
@@ -110,10 +111,10 @@ def test_layout_figure_marks_overlap_red():
     p = build_demo_project()
     ok = layout_figure(p.layout)
     assert "sorun yok" in ok.layout.title.text
-    assert not any(s.line.color == "#d62728" for s in ok.layout.shapes)
+    assert not any(s.line.color == theme.ALERT for s in ok.layout.shapes)
     bad_layout = move_workstation(p.layout, "qc", 4, 14)
     bad = layout_figure(bad_layout)
-    red = [s for s in bad.layout.shapes if s.line.color == "#d62728"]
+    red = [s for s in bad.layout.shapes if s.line.color == theme.ALERT]
     assert len(red) == 2    # asm + qc
     assert "kırmızı" in bad.layout.title.text
 

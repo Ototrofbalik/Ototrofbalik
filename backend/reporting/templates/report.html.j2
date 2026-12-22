@@ -5,20 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ ctx.title }}</title>
 <style>
-  body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; background: #f4f6f8; color: #1a202c; }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
-  h1 { font-size: 1.6rem; margin-bottom: 4px; }
-  h2 { font-size: 1.15rem; border-bottom: 2px solid #2b6cb0; padding-bottom: 4px; margin-top: 0; }
-  section { background: #fff; border-radius: 8px; padding: 16px 20px; margin: 16px 0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-  .label { background: #fffaf0; border: 1px solid #dd6b20; color: #7b341e; padding: 8px 12px; border-radius: 6px; font-weight: 600; }
-  table { border-collapse: collapse; width: 100%; font-size: .85rem; margin: 8px 0 16px; display: block; overflow-x: auto; }
-  th, td { border: 1px solid #e2e8f0; padding: 4px 8px; text-align: left; vertical-align: top; }
-  th { background: #edf2f7; }
-  caption { text-align: left; font-weight: 600; padding: 4px 0; caption-side: top; }
-  figure { margin: 12px 0; }
-  figure img { max-width: 100%; height: auto; border: 1px solid #e2e8f0; }
-  figcaption { font-size: .8rem; color: #4a5568; }
-  .meta { color: #4a5568; font-size: .85rem; }
+  body { font-family: {{ theme.FONT|safe }}; font-size: 14px; line-height: 1.6; margin: 0; background: {{ theme.WHITE }}; color: {{ theme.GRAPHITE }}; }
+  main { max-width: 960px; margin: 0 auto; padding: 56px 24px 96px; }
+  h1, h2 { font-family: {{ theme.FONT_DISPLAY|safe }}; color: {{ theme.CARBON }}; line-height: 1.25; }
+  h1 { font-size: 28px; font-weight: 500; margin: 0 0 8px; }
+  h2 { font-size: 20px; font-weight: 500; margin: 0 0 16px; }
+  section { margin-top: 64px; }
+  p, li { max-width: 72ch; }
+  ul { padding-left: 20px; }
+  .label { color: {{ theme.CARBON }}; font-weight: 500; }
+  .warning { color: {{ theme.ALERT }}; }
+  .meta { color: {{ theme.PEWTER }}; margin-top: 0; }
+  .scroll { overflow-x: auto; margin: 24px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.45; }
+  caption { text-align: left; font-weight: 500; color: {{ theme.CARBON }}; padding-bottom: 8px; caption-side: top; }
+  th, td { border-bottom: 1px solid {{ theme.CLOUD }}; padding: 8px 16px 8px 0; text-align: left; vertical-align: top; }
+  th { font-weight: 500; color: {{ theme.CARBON }}; }
+  figure { margin: 32px 0; }
+  figure img { max-width: 100%; height: auto; }
+  figcaption { font-size: 12px; color: {{ theme.PEWTER }}; }
 </style>
 </head>
 <body>
@@ -29,14 +34,14 @@
   {% for s in ctx.sections %}
   <section id="{{ s.id }}">
     <h2>{{ s.no }}. {{ s.title }}</h2>
-    {% for p in s.paragraphs %}<p>{{ p }}</p>{% endfor %}
-    {% if s.bullets %}<ul>{% for b in s.bullets %}<li>{{ b }}</li>{% endfor %}</ul>{% endif %}
+    {% for p in s.paragraphs %}<p{% if p is warning %} class="warning"{% endif %}>{{ p }}</p>{% endfor %}
+    {% if s.bullets %}<ul>{% for b in s.bullets %}<li{% if b is warning %} class="warning"{% endif %}>{{ b }}</li>{% endfor %}</ul>{% endif %}
     {% for t in s.tables %}
-    <table>
+    <div class="scroll"><table>
       <caption>{{ t.caption }}</caption>
       <thead><tr>{% for c in t.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
       <tbody>{% for r in t.rows %}<tr>{% for v in r %}<td>{{ v|fmt }}</td>{% endfor %}</tr>{% endfor %}</tbody>
-    </table>
+    </table></div>
     {% endfor %}
     {% for key in s.figures %}
     <figure>

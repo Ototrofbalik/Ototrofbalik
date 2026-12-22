@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
+from backend import theme
+from backend.analytics import heatmap_figures as hf
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import FromToMatrix, TimeGrid
 
@@ -41,6 +44,11 @@ def _hm(fig, k=0):
     return [t for t in fig.data if t.type == "heatmap"][k]
 
 
+def _plain(cell: str) -> str:
+    """Hücre yazısı kontrast rengi için <span> içindedir; görünen metni döndürür."""
+    return re.sub(r"<[^>]+>", "", cell)
+
+
 def _texts(fig):
     return " ".join(str(a.text) for a in fig.layout.annotations) + " " + str(fig.layout.title.text)
 
@@ -51,7 +59,7 @@ def test_util_exact_values_and_scale():
     h = _hm(fig)
     assert [list(r) for r in h.z] == g.values
     assert (h.zmin, h.zmax) == (0.0, 1.0)
-    assert h.text[0][0] == f"%{round(g.values[0][0] * 100)}"
+    assert _plain(h.text[0][0]) == f"%{round(g.values[0][0] * 100)}"
     assert list(h.x) == list(range(8)) and fig.layout.xaxis.ticktext[0] == "00:00–01:00"
     assert list(fig.layout.yaxis.ticktext) == NAMES
     assert fig.layout.yaxis.range[0] > fig.layout.yaxis.range[1]  # ilk istasyon üstte
@@ -61,9 +69,9 @@ def test_queue_scale_and_text():
     g = make_grid("avg_queue")
     h = _hm(time_grid_figure(g))
     assert h.zmin == 0 and h.zmax == max(v for r in g.values for v in r)
-    assert h.text[1][1] == f"{g.values[1][1]:.1f}"
+    assert _plain(h.text[1][1]) == f"{g.values[1][1]:.1f}"
     gm = make_grid("max_queue")
-    assert _hm(time_grid_figure(gm)).text[1][1] == str(round(gm.values[1][1]))
+    assert _plain(_hm(time_grid_figure(gm)).text[1][1]) == str(round(gm.values[1][1]))
     assert _hm(time_grid_figure(g, zmax=99.0)).zmax == 99.0
 
 
@@ -178,3 +186,34 @@ def test_footnotes_are_wrapped_for_narrow_widths():
         note = next(a for a in fig.layout.annotations if a.yref == "paper" and a.yshift)
         assert max(len(line) for line in note.text.split("<br>")) <= 100
         assert -note.yshift + 15 * (note.text.count("<br>") + 1) <= fig.layout.margin.b
+
+
+def _wcag(a: str, b: str) -> float:
+    def lum(c):
+        v = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, bl = (x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in v)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("scale", [hf._UTIL_SCALE, hf._QUEUE_SCALE, hf._FT_SCALE])
+def test_cell_text_contrast_over_whole_scale(scale):
+    for k in range(1001):
+        bg = "#" + "".join(f"{round(c):02X}" for c in hf._scale_color(scale, k / 1000))
+        fg = hf._text_color(scale, k / 1000)
+        assert fg in (theme.WHITE, theme.CARBON)
+        assert _wcag(fg, bg) >= 4.5, (k / 1000, fg, bg)
+
+
+def test_scales_keep_theme_anchors():
+    for derived, base in ((hf._UTIL_SCALE, theme.SEQ_BLUE), (hf._QUEUE_SCALE, theme.SEQ_GRAY)):
+        assert all(list(stop) in derived for stop in base)
+
+
+def test_cell_text_color_is_applied():
+    h = _hm(time_grid_figure(make_grid()))
+    for zrow, trow in zip(h.z, h.text, strict=True):
+        for v, t in zip(zrow, trow, strict=True):
+            assert t.startswith(f"<span style='fill:{hf._text_color(hf._UTIL_SCALE, v)}'>")

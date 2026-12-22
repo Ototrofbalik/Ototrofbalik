@@ -17,22 +17,19 @@ from collections import Counter
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from backend import theme
 from backend.schemas import FlowMetrics, Layout, Route, RouteSet, ValidationIssue, VehicleType
 
-VEHICLE_COLOR = {
-    VehicleType.OPERATOR: "#1f77b4",
-    VehicleType.FORKLIFT: "#ff7f0e",
-    VehicleType.AGV: "#2ca02c",
-}
+VEHICLE_COLOR = {v: theme.VEHICLE[v.value] for v in VehicleType}
 VEHICLE_LABEL = {
     VehicleType.OPERATOR: "Operatör",
     VehicleType.FORKLIFT: "Forklift",
     VehicleType.AGV: "AGV",
 }
-_RED = "#d62728"
-_STATION_FILL = "rgba(120,144,156,0.35)"
-_STATION_LINE = "#455a64"
-_WIDTH_SAMPLE_COLOR = "#616161"   # VEHICLE_COLOR içinde OLMAMALI (sahte lejant izleri rota sayılmasın)
+_RED = theme.ALERT
+_WIDTH_SAMPLE_COLOR = theme.PEWTER   # VEHICLE_COLOR içinde OLMAMALI (sahte lejant izleri rota sayılmasın)
+_AGV_DASH = "longdashdot"            # renge ek ayrım; "dash" (yaklaşık) ve "dot" (0 frekans) ile çakışmaz
+TITLE_SIZE = 17
 
 W_MIN, W_MAX, W_SINGLE = 2.0, 9.0, 5.0
 MAX_BADGES = 30
@@ -44,6 +41,28 @@ _BADGE_HALF_PX = 10
 _LABEL_CHAR_PX, _LABEL_LINE_PX = 5.6, 13
 _Pt = tuple[float, float]
 _Box = tuple[float, float, float, float]
+
+
+# --------------------------------------------------------------------------- ortak görünüm
+def rgba(color: str, alpha: float) -> str:
+    """Tema renginin (#RRGGBB) saydam hali."""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def style_figure(fig: go.Figure) -> go.Figure:
+    """Tüm figürlerin ortak görünümü (docs/design_system.md). Yalnız görünüm: veriye ve yerleşime dokunmaz."""
+    fig.update_layout(
+        font={"family": theme.FONT_FIGURE, "color": theme.GRAPHITE},
+        paper_bgcolor=theme.WHITE, plot_bgcolor=theme.WHITE,
+        title_font={"family": theme.FONT_FIGURE, "size": TITLE_SIZE, "color": theme.CARBON},
+        hoverlabel={"bgcolor": theme.WHITE, "bordercolor": theme.SILVER,
+                    "font": {"family": theme.FONT_FIGURE, "color": theme.CARBON}})
+    axis = {"showline": False, "zeroline": False, "ticks": "", "gridcolor": theme.CLOUD,
+            "tickfont": {"color": theme.PEWTER}, "title_font": {"color": theme.PEWTER}}
+    fig.update_xaxes(**axis)
+    fig.update_yaxes(**axis)
+    return fig
 
 
 # --------------------------------------------------------------------------- yardımcılar
@@ -275,8 +294,9 @@ def _title(lines: list[str]) -> tuple[dict, int]:
     """Sol üstte, figür (container) köşesine piksel dolgusuyla bağlı başlık ve gereken üst boşluk."""
     text = "<br>".join(lines)
     n = text.count("<br>") + 1
-    return ({"text": text, "font": {"size": 14}, "x": 0, "xref": "container", "xanchor": "left",
-             "y": 1, "yref": "container", "yanchor": "top", "pad": {"l": 8, "t": 14}}, 28 + 19 * n)
+    return ({"text": text, "font": {"size": TITLE_SIZE, "color": theme.CARBON}, "x": 0, "xref": "container",
+             "xanchor": "left", "y": 1, "yref": "container", "yanchor": "top", "pad": {"l": 8, "t": 20}},
+            34 + 22 * n)
 
 
 # --------------------------------------------------------------------------- taban çizim
@@ -364,12 +384,12 @@ def _label_boxes(layout: Layout, paths: list[list[_Pt]] | None, ppm: float | Non
 
 def _draw_base(fig: go.Figure, layout: Layout, row: int | None = None, col: int | None = None,
                bad_ids: set[str] | None = None, paths: list[list[_Pt]] | None = None,
-               ppm: float | None = None) -> dict[str, dict]:
+               ppm: float | None = None, corridor_fill: str = theme.ASH) -> dict[str, dict]:
     bad_ids = bad_ids or set()
     sp = _sp(row, col)
     fac = layout.facility
     fig.add_shape(type="rect", x0=0, y0=0, x1=fac.width, y1=fac.height,
-                  line={"color": "#37474f", "width": 2}, fillcolor="rgba(0,0,0,0)", layer="below", **sp)
+                  line={"color": theme.CARBON, "width": 1}, fillcolor=rgba(theme.WHITE, 0), layer="below", **sp)
     for c in layout.corridors:
         bad = c.id in bad_ids
         xs: list[float | None] = []
@@ -390,26 +410,25 @@ def _draw_base(fig: go.Figure, layout: Layout, row: int | None = None, col: int 
             ys += [q[1] for q in corners] + [None]
         fig.add_trace(go.Scatter(
             x=xs, y=ys, mode="lines", fill="toself", line={"width": 0},
-            fillcolor="rgba(214,39,40,0.30)" if bad else "rgba(158,158,158,0.25)", hoveron="fills",
+            fillcolor=rgba(_RED, 0.30) if bad else corridor_fill, hoveron="fills",
             hoverinfo="text", text=f"Koridor {c.id} ({c.width:g} m{', tek yön' if c.one_way else ''})",
             showlegend=False), **sp)
     for o in layout.obstacles:
         r, bad = o.rect, o.id in bad_ids
         fig.add_shape(type="rect", x0=r.x, y0=r.y, x1=r.x2, y1=r.y2,
-                      line={"color": _RED if bad else "#212121", "width": 2},
-                      fillcolor="rgba(214,39,40,0.45)" if bad else "rgba(33,33,33,0.55)", **sp)
+                      line={"color": _RED if bad else theme.PEWTER, "width": 2 if bad else 1},
+                      fillcolor=rgba(_RED, 0.45) if bad else theme.PEWTER, **sp)
     for s in layout.workstations:
         r, bad = s.footprint(), s.id in bad_ids
         fig.add_shape(type="rect", x0=r.x, y0=r.y, x1=r.x2, y1=r.y2, layer="below",
-                      line={"color": _RED if bad else _STATION_LINE, "width": 3 if bad else 1.5},
-                      fillcolor="rgba(214,39,40,0.40)" if bad else _STATION_FILL, **sp)
+                      line={"color": _RED if bad else theme.PEWTER, "width": 3 if bad else 1},
+                      fillcolor=rgba(_RED, 0.25) if bad else theme.WHITE, **sp)
     labels = _label_boxes(layout, paths, ppm)
     for s in layout.workstations:
         bad = s.id in bad_ids
         fig.add_annotation(
-            text=labels[s.id]["text"], hovertext=s.name, showarrow=False, bgcolor="rgba(255,255,255,0.88)",
-            bordercolor=_STATION_LINE, borderwidth=1, borderpad=1,
-            font={"size": 10, "color": _RED if bad else "#212121"},
+            text=labels[s.id]["text"], hovertext=s.name, showarrow=False, bgcolor=rgba(theme.WHITE, 0.85),
+            borderpad=1, font={"size": 10, "color": _RED if bad else theme.CARBON},
             name=f"station:{s.id}", **labels[s.id]["pos"], **sp)
     return labels
 
@@ -546,7 +565,8 @@ def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicle
         first = r.vehicle not in seen
         seen.add(r.vehicle)
         w = _width(f, fmin, fmax)
-        dash = "dash" if r.mode != "network" else ("dot" if f <= 0 else "solid")
+        dash = ("dash" if r.mode != "network" else "dot" if f <= 0
+                else _AGV_DASH if r.vehicle == VehicleType.AGV else "solid")
         path = paths[i]
         fig.add_trace(go.Scatter(
             x=[q[0] for q in path], y=[q[1] for q in path], mode="lines",
@@ -558,8 +578,9 @@ def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicle
         if i in badge_at:
             bx, by = badge_at[i]
             fig.add_annotation(
-                x=bx, y=by, text=f"<b>{no}</b>", showarrow=False, bgcolor="white", bordercolor=color,
-                borderwidth=2, borderpad=1, font={"size": 11, "color": color}, name=f"move:{no}",
+                x=bx, y=by, text=f"{no}", showarrow=False, bgcolor=theme.WHITE, bordercolor=color,
+                borderwidth=2, borderpad=1, name=f"move:{no}",
+                font={"size": 11, "color": theme.PEWTER if color == theme.FOG else color},
                 hovertext=f"{no} · {r.from_id}→{r.to_id} · {f:g}/sa · {r.distance_m:.0f} m", **sp)
         if total > 1e-9:
             sel = _arrow_positions(path, cum, stations, placed, label_boxes, sep)
@@ -567,7 +588,7 @@ def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicle
             fig.add_trace(go.Scatter(
                 x=[p[0] for p in pts], y=[p[1] for p in pts], mode="markers",
                 marker={"symbol": "arrow", "size": min(15.0, max(10.0, 7 + 0.8 * w)), "color": color,
-                        "angleref": "up", "angle": [p[2] for p in pts], "line": {"color": "white", "width": 1}},
+                        "angleref": "up", "angle": [p[2] for p in pts], "line": {"color": theme.WHITE, "width": 1}},
                 hoverinfo="skip", showlegend=False), **sp)
     if legend:
         samples = ([(W_SINGLE, f"Tüm hareketler {fmax:g}/sa (eşit kalınlık)")] if fmax - fmin < 1e-9
@@ -600,18 +621,24 @@ def _draw_panel(fig: go.Figure, layout: Layout, routes: RouteSet, metrics: FlowM
     return _draw_routes(fig, routes, metrics, vehicles, row, col, legend, scale, layout, paths, labels, seen, ppm)
 
 
-def _key_lines(mode: str) -> list[str]:
+def _key_lines(mode: str, agv: bool = False) -> list[str]:
     lines = ["Renk = araç · Kalınlık = hareket/sa", "Ok = yön · No = hareket sırası"]
+    if agv and mode == "network":
+        lines.append("Çizgi-nokta = AGV")
     if mode != "network":
         lines.append("Kesikli = yaklaşık (koridor yolu değil)")
     return lines
 
 
-def _legend(mode: str = "network", titled: bool = True) -> dict:
+def _has_agv(shown: list[tuple[int, Route]]) -> bool:
+    return any(r.vehicle == VehicleType.AGV for _, r in shown)
+
+
+def _legend(mode: str = "network", titled: bool = True, agv: bool = False) -> dict:
     legend = {"orientation": "h", "yref": "container", "y": 0, "yanchor": "bottom", "x": 0, "xref": "container",
               "xanchor": "left", "font": {"size": 11}}
     if titled:
-        legend["title"] = {"text": "<br>".join(_key_lines(mode)), "side": "top", "font": {"size": 11}}
+        legend["title"] = {"text": "<br>".join(_key_lines(mode, agv)), "side": "top", "font": {"size": 11}}
     return legend
 
 
@@ -633,19 +660,19 @@ def spaghetti_figure(layout: Layout, routes: RouteSet, metrics: FlowMetrics,
     table_px = 0
     if shown:
         text, nlines = _move_table(shown, _cell_moves(metrics))
-        key = _key_lines(routes.mode)
+        key = _key_lines(routes.mode, _has_agv(shown))
         text += "<br><br>" + "<br>".join(key)
         nlines += 1 + len(key)
         # x ekseninin (daralmış olsa da) altına piksel kaydırmasıyla bağlı
         fig.add_annotation(text=text, xref="paper", yref="y domain", x=0, y=0, xshift=-40, yshift=-42,
                            xanchor="left", yanchor="top", align="left", showarrow=False,
-                           font={"size": 10}, name="move_table")
+                           font={"size": 10, "color": theme.GRAPHITE}, name="move_table")
         table_px = 13 * nlines
     bottom = 42 + table_px + 40      # eksen başlığı + tablo/açıklama + (dar ekranda iki satır) lejant
-    fig.update_layout(title=title_cfg, legend=_legend(routes.mode, titled=not shown), plot_bgcolor="white",
+    fig.update_layout(title=title_cfg, legend=_legend(routes.mode, titled=not shown),
                       height=top + _plot_height(layout) + bottom,
                       margin={"l": 50, "r": 12, "t": top, "b": bottom})
-    return fig
+    return style_figure(fig)
 
 
 def heatmap_figure(layout: Layout, routes: RouteSet, metrics: FlowMetrics) -> go.Figure:
@@ -671,18 +698,20 @@ def heatmap_figure(layout: Layout, routes: RouteSet, metrics: FlowMetrics) -> go
             z[j][i] += f
     zz = [[v if v > 0 else None for v in row] for row in z]
     fig = go.Figure()
+    real = [[(p.x, p.y) for p in r.points] for r in routes.routes if r.reachable and len(r.points) >= 2]
     fig.add_trace(go.Heatmap(
         z=zz, x=[(i + 0.5) * g for i in range(nx_)], y=[(j + 0.5) * g for j in range(ny_)],
-        colorscale="YlOrRd", colorbar={"title": "hareket/sa", "thickness": 10, "len": 0.85, "xpad": 4}, hoverongaps=False,
+        colorscale=theme.SEQ_BLUE, zmin=0, zmax=max((v for r_ in z for v in r_), default=0) or 1, hoverongaps=False,
+        colorbar={"title": {"text": "hareket/sa", "side": "right"}, "thickness": 10, "len": 0.85, "xpad": 4, "outlinewidth": 0},
         hovertemplate="x=%{x:.1f} m, y=%{y:.1f} m<br>%{z:g} hareket/sa<extra></extra>"))
-    real = [[(p.x, p.y) for p in r.points] for r in routes.routes if r.reachable and len(r.points) >= 2]
-    _draw_base(fig, layout, paths=real, ppm=_ref_ppm(layout, _REF_HEAT_PX))   # renk çubuğu yer kaplar
+    # Plotly heatmap'i çizgi izlerinin altında çizer: koridor dolgusu saydam olmalı, yoksa yoğun hücreler örtülür
+    _draw_base(fig, layout, paths=real, ppm=_ref_ppm(layout, _REF_HEAT_PX),   # renk çubuğu yer kaplar
+               corridor_fill=rgba(theme.CARBON, 0.05))
     _style_axes(fig, layout)
     title_cfg, top = _title(["Akış yoğunluğu ısı haritası",
                              f"<sup>{_short(layout.name, 40)} ({routes.mode})</sup>"])
-    fig.update_layout(title=title_cfg, plot_bgcolor="white", showlegend=False,
-                      margin={"l": 50, "r": 12, "t": top, "b": 50})
-    return fig
+    fig.update_layout(title=title_cfg, showlegend=False, margin={"l": 50, "r": 12, "t": top, "b": 50})
+    return style_figure(fig)
 
 
 def before_after_figure(before: tuple[Layout, RouteSet, FlowMetrics], after: tuple[Layout, RouteSet, FlowMetrics]) -> go.Figure:
@@ -704,9 +733,9 @@ def before_after_figure(before: tuple[Layout, RouteSet, FlowMetrics], after: tup
     for row, (head, dist, change, name) in enumerate(heads, start=1):
         suffix = "" if row == 1 else "2"
         fig.layout.annotations[row - 1].update(
-            text=f"<b>{head}</b> · {dist:.0f} m/sa{change}<br><sup>{_layout_label(name, 32)}</sup>",
+            text=f"{head} · {dist:.0f} m/sa{change}<br><sup>{_layout_label(name, 32)}</sup>",
             hovertext=name, xref=f"x{suffix} domain", yref=f"y{suffix} domain", x=0.5, y=1, yshift=3,
-            yanchor="bottom", font={"size": 12}, name=f"panel:{row}")
+            yanchor="bottom", font={"size": 13, "color": theme.CARBON}, name=f"panel:{row}")
     ranges = [rg for rg in (_freq_range(_shown(rs, None), _cell_moves(mt)) for _, rs, mt in panels) if rg is not None]
     scale = (min(rg[0] for rg in ranges), max(rg[1] for rg in ranges)) if ranges else None
     seen: set[VehicleType] = set()
@@ -715,9 +744,10 @@ def before_after_figure(before: tuple[Layout, RouteSet, FlowMetrics], after: tup
         _style_axes(fig, lay, row, 1, size)
     # dar ekranda 1:1 ölçek paneli kısaltır: boşluk başlıkla çizim arasında değil, panelin altında kalsın
     fig.update_yaxes(constraintoward="top")
-    fig.update_layout(title=title_cfg, plot_bgcolor="white", legend=_legend(),
+    agv = any(_has_agv(_shown(rs, None)) for _, rs, _ in panels)
+    fig.update_layout(title=title_cfg, legend=_legend(agv=agv),
                       height=top + 2 * plot_h + gap + bottom, margin={"l": 50, "r": 12, "t": top, "b": bottom})
-    return fig
+    return style_figure(fig)
 
 
 def layout_figure(layout: Layout, issues: list[ValidationIssue] | None = None) -> go.Figure:
@@ -732,6 +762,6 @@ def layout_figure(layout: Layout, issues: list[ValidationIssue] | None = None) -
     n = len(issues)
     title_cfg, top = _title(["Layout" + (f" — {n} sorun (kırmızı)" if n else " — sorun yok"),
                              f"<sup>{_short(layout.name, 48)}</sup>"])
-    fig.update_layout(title=title_cfg, plot_bgcolor="white", showlegend=False,
+    fig.update_layout(title=title_cfg, showlegend=False,
                       height=top + _plot_height(layout) + 50, margin={"l": 50, "r": 12, "t": top, "b": 50})
-    return fig
+    return style_figure(fig)
