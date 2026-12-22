@@ -8,6 +8,7 @@ from collections import defaultdict
 
 import pytest
 
+from backend import theme
 from backend.demo.demo_factory import build_demo_project
 from backend.schemas import EventType, ResourceConfig, VehicleType
 from backend.services import compute_flow
@@ -295,7 +296,7 @@ def test_not_modelled_and_meta(demo):
     assert d.meta.bottleneck_station_id == sim.bottleneck_station_id
     assert d.meta.t_end == sim.config.duration_s and d.meta.truncated is False
     assert d.meta.replications == 1 and d.meta.scenario_label == "Mevcut"
-    assert d.meta.vehicle_colors["forklift"] == "#ff7f0e"
+    assert d.meta.vehicle_colors["forklift"] == theme.VEHICLE["forklift"]
 
 
 def test_rounding_two_decimals(demo):
@@ -365,7 +366,7 @@ def test_zero_count_vehicle_type():
     d = build_twin_data(p.layout, routes, sim, products=p.products)
     assert all(v.type != "agv" for v in d.vehicles)
     assert d.series["busy_agv"] == [[0.0], [0.0]]
-    assert d.meta.vehicle_colors["agv"] == "#2ca02c"
+    assert d.meta.vehicle_colors["agv"] == theme.VEHICLE["agv"]
     assert d.consistency["completed_units"].ok is True
 
 
