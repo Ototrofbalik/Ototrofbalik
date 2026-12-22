@@ -14,14 +14,28 @@ from typing import Any
 
 import plotly.graph_objects as go
 
-from backend.analytics.bottleneck import analyze_bottlenecks, compare_results
+from backend.analytics.bottleneck import _FLOW_META, _KPI_META, analyze_bottlenecks, compare_results
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import (
     from_to_matrix,
     station_time_queue,
     station_time_utilization,
 )
+from backend.analytics.kpi_labels import kpi_label
 from backend.layout.validation import validate_layout
+from backend.reporting.labels import (
+    algorithm_label,
+    arrival_label,
+    breakdown_label,
+    event_label,
+    kind_label,
+    mode_label,
+    severity_label,
+    tr_text,
+    variability_label,
+    vehicle_label,
+    weights_label,
+)
 from backend.routing.engine import compute_flow_metrics, compute_routes, derive_flow_edges
 from backend.schemas import (
     FlowMetrics,
@@ -48,8 +62,18 @@ SECTION_TITLES = [
 ]
 
 
-def _table(key: str, caption: str, columns: list[str], rows: list[list[Any]]) -> dict:
-    return {"key": key, "caption": caption, "columns": columns, "rows": rows}
+def _table(key: str, caption: str, columns: list[str], rows: list[list[Any]],
+           internal: list[str] | None = None) -> dict:
+    """internal: satırların KPI iç adları (Excel'de "iç ad" sütunu olur; HTML/PDF göstermez)."""
+    t = {"key": key, "caption": caption, "columns": columns, "rows": rows}
+    if internal is not None:
+        t["internal"] = internal
+    return t
+
+
+def _kpi_unit(name: str) -> str:
+    meta = _FLOW_META.get(name.removeprefix("flow.")) if name.startswith("flow.") else _KPI_META.get(name)
+    return meta[0] if meta else ""
 
 
 def _section(no: int, sid: str, *, paragraphs: list[str] | None = None, bullets: list[str] | None = None,
@@ -68,7 +92,7 @@ def _fig_utilization(sim: SimResult) -> go.Figure:
 
 def _fig_time_breakdown(bn: dict) -> go.Figure:
     tb = bn["time_breakdown_s"]
-    fig = go.Figure(go.Bar(x=list(tb.keys()), y=list(tb.values()), marker_color="#dd6b20"))
+    fig = go.Figure(go.Bar(x=[breakdown_label(n) for n in tb], y=list(tb.values()), marker_color="#dd6b20"))
     fig.update_layout(title="Ürün başına ortalama süre ayrışımı (s)", yaxis_title="s", plot_bgcolor="white",
                       margin={"l": 50, "r": 20, "t": 50, "b": 40})
     return fig
@@ -77,10 +101,12 @@ def _fig_time_breakdown(bn: dict) -> go.Figure:
 def _fig_deltas(cmp: ScenarioComparison) -> go.Figure:
     ds = [d for d in cmp.deltas if d.delta_pct is not None]
     colors = ["#2f855a" if d.better else ("#c53030" if d.better is False else "#718096") for d in ds]
-    fig = go.Figure(go.Bar(y=[d.name for d in ds], x=[d.delta_pct for d in ds], orientation="h", marker_color=colors))
-    fig.update_layout(title="KPI değişimi (%): yeşil = iyileşme, kırmızı = kötüleşme, gri = yön belirsiz",
-                      xaxis_title="%", plot_bgcolor="white", height=max(320, 26 * len(ds) + 120),
-                      margin={"l": 200, "r": 20, "t": 60, "b": 40})
+    fig = go.Figure(go.Bar(y=[kpi_label(d.name) for d in ds], x=[d.delta_pct for d in ds], orientation="h", marker_color=colors))
+    fig.update_layout(title={"text": "KPI değişimi (%)<br><span style='font-size:12px'>yeşil = iyileşme, "
+                                     "kırmızı = kötüleşme, gri = yön belirsiz</span>", "x": 0.01},
+                      xaxis_title="%", plot_bgcolor="white", height=max(320, 26 * len(ds) + 130),
+                      margin={"l": 240, "r": 20, "t": 70, "b": 40})
+    fig.update_yaxes(automargin=True)
     return fig
 
 
@@ -183,7 +209,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     # 2 ---------------------------------------------------------------- Yönetici özeti
     bullets = [
         f"Mevcut durumda toplam taşıma mesafesi {flow.total_distance_m_per_hour:.1f} m/saat "
-        f"(ürün başına {flow.distance_per_unit_m:.2f} m; rota modu: {flow.mode}).",
+        f"(ürün başına {flow.distance_per_unit_m:.2f} m; rota modu: {mode_label(flow.mode)}).",
         f"Simülasyon (seed {baseline_sim.seed}, {baseline_sim.config.replications} replikasyon): "
         f"verim {k.throughput_per_hour:.2f} adet/saat, ortalama çevrim süresi {k.avg_cycle_time_s:.1f} s, "
         f"ortalama WIP {k.avg_wip:.2f}.",
@@ -194,7 +220,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         bullets.append("Optimizasyon çalıştırılmadı; iyileştirme önerisi yok.")
     elif best is None:
         bullets.append("Optimizasyon çalıştırıldı ancak en iyi alternatif belirlenmedi"
-                       + (f" ({'; '.join(opt.infeasibility_notes)})." if opt.infeasibility_notes else "."))
+                       + (f" ({tr_text('; '.join(opt.infeasibility_notes))})." if opt.infeasibility_notes else "."))
     else:
         red_txt = f"{best_red:.2f}% azalma" if best_red is not None and best_red >= 0 else (
             f"{-best_red:.2f}% ARTIŞ" if best_red is not None else "değişim hesaplanamadı")
@@ -210,13 +236,13 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     # 3 ---------------------------------------------------------------- Mevcut layout
     figs["layout_current"] = {"caption": "Mevcut yerleşim (çakışmalar kırmızı)",
                               "fig": layout_figure(layout, validation.issues)}
-    st_rows = [[w.id, w.name, w.kind.value, w.x, w.y, w.width, w.length, w.rotation.value, w.processing_time_s,
+    st_rows = [[w.id, w.name, kind_label(w.kind.value), w.x, w.y, w.width, w.length, w.rotation.value, w.processing_time_s,
                 w.setup_time_s, w.capacity, w.fixed] for w in layout.workstations]
-    tables3 = [_table("stations", "İstasyonlar", ["id", "ad", "tür", "x (m)", "y (m)", "genişlik (m)", "uzunluk (m)",
-                                                  "dönüş (°)", "işlem (s)", "setup (s)", "kapasite", "sabit"], st_rows)]
+    tables3 = [_table("stations", "İstasyonlar", ["kimlik", "ad", "tür", "x (m)", "y (m)", "genişlik (m)",
+                                                  "uzunluk (m)", "dönüş (°)", "işlem (s)", "hazırlık (s)", "kapasite", "sabit"], st_rows)]
     if validation.issues:
         tables3.append(_table("validation", "Doğrulama bulguları", ["kod", "önem", "mesaj", "varlıklar"],
-                              [[i.code, i.severity.value, i.message, ", ".join(i.entity_ids)]
+                              [[i.code, severity_label(i.severity.value), i.message, ", ".join(i.entity_ids)]
                                for i in validation.issues]))
     sections.append(_section(3, "current_layout", paragraphs=[
         f"Doğrulama: {'geçerli' if validation.valid else 'GEÇERSİZ'}, {len(validation.issues)} bulgu."],
@@ -226,7 +252,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     ft_rows = [[c.from_id, c.to_id, c.moves_per_hour, c.distance_m, c.metres_per_hour] for c in flow.cells]
     veh_rows = [["Operatör yürüyüşü", flow.operator_walking_m_per_hour], ["Forklift", flow.forklift_m_per_hour],
                 ["AGV", flow.agv_m_per_hour], ["Toplam (D_total)", flow.total_distance_m_per_hour]]
-    p4 = [f"Taşıma süresi toplamı: {flow.transport_time_s_per_hour:.1f} s/saat. Rota modu: {flow.mode}."]
+    p4 = [f"Taşıma süresi toplamı: {flow.transport_time_s_per_hour:.1f} s/saat. Rota modu: {mode_label(flow.mode)}."]
     if flow.material_handling_cost_per_hour is not None:
         cur = project.cost.currency if project.cost else ""
         p4.append(f"Taşıma maliyeti: {flow.material_handling_cost_per_hour:.2f} {cur}/saat"
@@ -244,11 +270,14 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     # 5 ---------------------------------------------------------------- Spaghetti
     figs["spaghetti_current"] = {"caption": "Spaghetti chart — mevcut durum",
                                  "fig": spaghetti_figure(layout, routes, flow, title="Spaghetti — mevcut durum")}
-    figs["heatmap_current"] = {"caption": "Akış yoğunluğu ısı haritası", "fig": heatmap_figure(layout, routes, flow)}
+    density = heatmap_figure(layout, routes, flow)
+    density.update_layout(title_text=density.layout.title.text.replace(f"({routes.mode})",
+                                                                       f"({mode_label(routes.mode)})"))
+    figs["heatmap_current"] = {"caption": "Akış yoğunluğu ısı haritası", "fig": density}
     sections.append(_section(5, "spaghetti", paragraphs=[
         "Çizgi kalınlığı hareket sıklığını, renk aracı gösterir; rotalar koridor ağı üzerindeki gerçek yollardır."
         if routes.mode == "network" else
-        f"UYARI: rota modu '{routes.mode}' — çizgiler gerçek koridor yolu DEĞİLDİR."],
+        f"UYARI: rota modu '{mode_label(routes.mode)}' — çizgiler gerçek koridor yolu DEĞİLDİR."],
         figures=["spaghetti_current", "heatmap_current"]))
 
     # 6 ---------------------------------------------------------------- Sim parametreleri
@@ -256,38 +285,40 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     sections.append(_section(6, "sim_parameters", tables=[
         _table("sim_config", "Simülasyon konfigürasyonu", ["Parametre", "Değer"], [
             ["Süre (s)", cfg.duration_s], ["Isınma (s)", cfg.warmup_s], ["Seed", cfg.seed],
-            ["Replikasyon", cfg.replications], ["Varış süreci", cfg.arrival],
-            ["İşlem süresi değişkenliği", cfg.processing_variability]]),
+            ["Replikasyon", cfg.replications], ["Varış süreci", arrival_label(cfg.arrival)],
+            ["İşlem süresi değişkenliği", variability_label(cfg.processing_variability)]]),
         _table("resources", "Kaynaklar", ["Araç", "adet", "hız (m/s)", "yükleme (s)", "boşaltma (s)"],
-               [[r.vehicle.value, r.count, r.speed_mps, r.load_time_s, r.unload_time_s] for r in cfg.resources]),
-        _table("products", "Ürünler", ["id", "ad", "varış/saat", "parti", "rota"],
+               [[vehicle_label(r.vehicle.value), r.count, r.speed_mps, r.load_time_s, r.unload_time_s] for r in cfg.resources]),
+        _table("products", "Ürünler", ["kimlik", "ad", "varış/saat", "parti", "rota"],
                [[p.id, p.name, p.arrival_rate_per_hour, p.batch_size, " > ".join(s.station_id for s in p.route)]
                 for p in project.products])]))
 
     # 7 ---------------------------------------------------------------- Sim sonuçları
-    kpi_rows = [[n, v] for n, v in k.model_dump().items()]
+    kpi_values = k.model_dump()
+    kpi_rows = [[kpi_label(n), v, _kpi_unit(n)] for n, v in kpi_values.items()]
     et = Counter(e.type.value for e in baseline_sim.events)
     t7 = [
-        _table("kpis", "KPI'lar (baseline)", ["KPI", "değer"], kpi_rows),
+        _table("kpis", "KPI'lar (mevcut durum)", ["KPI", "değer", "birim"], kpi_rows, internal=list(kpi_values)),
         _table("station_stats", "İstasyon istatistikleri",
                ["istasyon", "kullanım", "ort. kuyruk bekleme (s)", "maks. kuyruk", "işlenen", "ort. işlem (s)",
-                "ort. setup (s)"],
+                "ort. hazırlık (s)"],
                [[s.station_id, s.utilization, s.avg_queue_wait_s, s.max_queue_len, s.processed, s.avg_process_s,
                  s.avg_setup_s] for s in baseline_sim.stations]),
         _table("resource_stats", "Kaynak istatistikleri",
                ["araç", "kullanım", "mesafe (m)", "meşgul (s)", "boş seyir (m)"],
-               [[r.vehicle.value, r.utilization, r.distance_m, r.busy_s, r.empty_travel_m]
+               [[vehicle_label(r.vehicle.value), r.utilization, r.distance_m, r.busy_s, r.empty_travel_m]
                 for r in baseline_sim.resources]),
         _table("event_summary", "Olay özeti (replikasyon 0)", ["olay tipi", "adet"],
-               [[t, n] for t, n in sorted(et.items())]),
+               [[event_label(t), n] for t, n in sorted(et.items())]),
     ]
     if baseline_sim.ci95:
         t7.append(_table("ci95", "%95 güven aralıkları", ["KPI", "ortalama", "alt", "üst", "n"],
-                         [[n, c.mean, c.lo, c.hi, c.n] for n, c in baseline_sim.ci95.items()]))
+                         [[kpi_label(n), c.mean, c.lo, c.hi, c.n] for n, c in baseline_sim.ci95.items()],
+                         internal=list(baseline_sim.ci95)))
     figs["util"] = {"caption": "İstasyon kullanım oranları", "fig": _fig_utilization(baseline_sim)}
     figs["heatmap_util"] = {"caption": "Saatlik doluluk (istasyon × zaman, replikasyon 0)",
                             "fig": time_grid_figure(util_grid, "Saatlik doluluk")}
-    sections.append(_section(7, "sim_results", paragraphs=list(baseline_sim.notes), tables=t7,
+    sections.append(_section(7, "sim_results", paragraphs=[tr_text(n) for n in baseline_sim.notes], tables=t7,
                              figures=["util", "heatmap_util"]))
 
     # 8 ---------------------------------------------------------------- Darboğaz
@@ -300,7 +331,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                [[r["rank"], r["station_id"], r["score"], r["utilization"], r["avg_queue_wait_s"], r["max_queue_len"],
                  r["saturated"]] for r in bn["ranking"]]),
         _table("resource_constraints", "Kaynak kısıtları", ["araç", "kullanım", "mesafe (m)", "doygun"],
-               [[r["vehicle"], r["utilization"], r["distance_m"], r["saturated"]]
+               [[vehicle_label(r["vehicle"]), r["utilization"], r["distance_m"], r["saturated"]]
                 for r in bn["resource_constraints"]])],
         figures=["time_breakdown", "heatmap_queue"]))
 
@@ -309,13 +340,13 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         sections.append(_section(9, "proposed_layout", paragraphs=[
             "Optimizasyon çalıştırılmadı; önerilen yerleşim yok."]))
     else:
-        alt_rows = [[a.id, a.name, a.algorithm, a.objective, a.flow.total_distance_m_per_hour,
+        alt_rows = [[a.id, a.name, algorithm_label(a.algorithm), a.objective, a.flow.total_distance_m_per_hour,
                      _reduction_pct(flow.total_distance_m_per_hour, a.flow.total_distance_m_per_hour),
                      a.validation.valid, ", ".join(a.moved_station_ids)] for a in opt.alternatives]
-        p9 = [opt.rationale] if opt.rationale else []
-        p9 += [f"Uygulanabilirlik notu: {n}" for n in opt.infeasibility_notes]
+        p9 = [tr_text(opt.rationale)] if opt.rationale else []
+        p9 += [f"Uygulanabilirlik notu: {tr_text(n)}" for n in opt.infeasibility_notes]
         t9 = [_table("alternatives", "Alternatifler",
-                     ["id", "ad", "algoritma", "amaç", "D_total (m/sa)", "mesafe azalması %", "geçerli", "taşınan"],
+                     ["kimlik", "ad", "algoritma", "amaç", "D_total (m/sa)", "mesafe azalması %", "geçerli", "taşınan"],
                      alt_rows)]
         f9: list[str] = []
         if best is None or best_routes is None:
@@ -347,13 +378,14 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
             "caption": f"Saatlik doluluk: mevcut / {best.name} (ortak renk ölçeği)",
             "fig": time_grid_compare_figure(util_grid, compare_grid, ("Mevcut", best.name))}
         sections.append(_section(10, "scenario_comparison", paragraphs=[
-            f"Baseline: {comparison.baseline_id}; senaryo: {comparison.scenario_id}. Aynı seed (CRN): "
+            f"Mevcut durum: {comparison.baseline_id}; senaryo: {comparison.scenario_id}. Aynı seed (CRN): "
             f"{'evet' if comparison.same_seed else 'HAYIR'}; seed {comparison.seed}; "
-            f"replikasyon {comparison.replications}."] + list(comparison.notes), tables=[
+            f"replikasyon {comparison.replications}."] + [tr_text(n) for n in comparison.notes], tables=[
             _table("comparison", "KPI karşılaştırması",
-                   ["KPI", "birim", "baseline", "senaryo", "fark", "fark %", "daha iyi"],
-                   [[d.name, d.unit, d.baseline, d.scenario, d.delta_abs, d.delta_pct,
-                     "—" if d.better is None else ("evet" if d.better else "hayır")] for d in comparison.deltas])],
+                   ["KPI", "birim", "mevcut", "senaryo", "fark", "fark %", "daha iyi"],
+                   [[kpi_label(d.name), d.unit, d.baseline, d.scenario, d.delta_abs, d.delta_pct,
+                     "—" if d.better is None else ("evet" if d.better else "hayır")] for d in comparison.deltas],
+                   internal=[d.name for d in comparison.deltas])],
             figures=["kpi_deltas", "heatmap_compare"]))
 
     # 11 --------------------------------------------------------------- İyileştirme KPI'ları
@@ -364,16 +396,18 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     else:
         key = {"throughput_per_hour", "avg_cycle_time_s", "avg_wip", "total_travel_distance_m",
                "flow.total_distance_m_per_hour"}
-        rows = [[d.name, d.unit, d.baseline, d.scenario, d.delta_pct] for d in comparison.deltas if d.name in key]
+        main = [d for d in comparison.deltas if d.name in key]
+        rows = [[kpi_label(d.name), d.unit, d.baseline, d.scenario, d.delta_pct] for d in main]
         p11: list[str] = []
-        t11 = [_table("improvement", "Anahtar KPI'lar", ["KPI", "birim", "baseline", "senaryo", "fark %"], rows)]
+        t11 = [_table("improvement", "Anahtar KPI'lar", ["KPI", "birim", "mevcut", "senaryo", "fark %"], rows,
+                      internal=[d.name for d in main])]
         if project.cost is None or comparison.savings is None:
             p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: proje için maliyet verisi (CostConfig) tanımlı değil.")
         else:
             cur = project.cost.currency
             sv = comparison.savings
             t11.append(_table("savings", f"Taşıma maliyeti tasarrufu ({cur}/saat)", ["kalem", "değer"], [
-                ["baseline taşıma maliyeti", sv["baseline_travel_cost_per_hour"]],
+                ["mevcut durum taşıma maliyeti", sv["baseline_travel_cost_per_hour"]],
                 ["senaryo taşıma maliyeti", sv["scenario_travel_cost_per_hour"]],
                 ["tasarruf", sv["travel_cost_per_hour"]]]))
             p11.append("Tasarruf yalnız taşıma mesafesi x birim maliyetten hesaplanır."
@@ -395,7 +429,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
 
     # 13 --------------------------------------------------------------- Varsayımlar
     ass = [f"Modellenmeyenler: {', '.join(baseline_sim.not_modelled)}."] if baseline_sim.not_modelled else []
-    ass += list(baseline_sim.notes)
+    ass += [tr_text(n) for n in baseline_sim.notes]
     if project.data_label:
         ass.append(f"Veri etiketi: {project.data_label}")
     if project.cost is not None and project.cost.assumed:
@@ -403,21 +437,21 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     if project.cost is None:
         ass.append("Maliyet verisi yok: tasarruf/ROI hesaplanmadı.")
     if flow.mode != "network":
-        ass.append(f"Akış mesafeleri '{flow.mode}' yaklaşımıyla hesaplandı (gerçek koridor mesafesi değil).")
+        ass.append(f"Akış mesafeleri '{mode_label(flow.mode)}' yaklaşımıyla hesaplandı (gerçek koridor mesafesi değil).")
     if opt is not None:
-        ass += [f"Optimizasyon: {n}" for n in opt.infeasibility_notes]
+        ass += [f"Optimizasyon: {tr_text(n)}" for n in opt.infeasibility_notes]
     sections.append(_section(13, "assumptions", bullets=ass))
 
     # 14 --------------------------------------------------------------- Metodoloji
-    meth = [["Baseline seed", baseline_sim.seed], ["Replikasyon", cfg.replications], ["Süre (s)", cfg.duration_s],
-            ["Isınma (s)", cfg.warmup_s], ["Rota modu", routes.mode],
+    meth = [["Mevcut durum seed", baseline_sim.seed], ["Replikasyon", cfg.replications], ["Süre (s)", cfg.duration_s],
+            ["Isınma (s)", cfg.warmup_s], ["Rota modu", mode_label(routes.mode)],
             ["Python kütüphaneleri", ", ".join(f"{p} {_version(p)}" for p in
                                                ("simpy", "networkx", "numpy", "plotly", "pydantic"))]]
     if opt is not None:
         oc = opt.config
-        meth += [["Optimizasyon algoritması", oc.algorithm], ["Optimizasyon seed", oc.seed],
+        meth += [["Optimizasyon algoritması", f"{algorithm_label(oc.algorithm)} ({oc.algorithm})"], ["Optimizasyon seed", oc.seed],
                  ["İterasyon", oc.iterations], ["Alternatif sayısı", oc.n_alternatives],
-                 ["Amaç ağırlıkları", str(oc.weights.model_dump())],
+                 ["Amaç ağırlıkları", weights_label(oc.weights.model_dump())],
                  ["Alternatifler simüle edildi", oc.simulate_alternatives]]
     if comparison is not None:
         meth += [["Karşılaştırma seed", comparison.seed], ["Ortak rastgele sayı (CRN)", comparison.same_seed]]

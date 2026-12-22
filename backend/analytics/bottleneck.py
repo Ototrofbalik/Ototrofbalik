@@ -14,6 +14,13 @@ MIN_BOTTLENECK_UTIL = 0.05   # bunun altında hiçbir istasyon darboğaz ilan ed
 SATURATED_UTIL = 0.85
 W_UTIL, W_WAIT, W_QLEN = 0.5, 0.3, 0.2
 
+# Yalnız gösterim adları; sözlük anahtarları (time_breakdown_s, vehicle) değişmez.
+_POOL_LABEL = {"operator": "Operatör havuzu", "forklift": "Forklift filosu", "agv": "AGV filosu"}
+BREAKDOWN_LABELS = {
+    "processing_s": "İşlem", "setup_s": "Hazırlık", "transport_s": "Taşıma", "loadunload_s": "Yükleme/boşaltma",
+    "resource_wait_s": "Kaynak bekleme", "queue_s": "Kuyrukta bekleme",
+}
+
 
 def analyze_bottlenecks(result: SimResult) -> dict:
     """Utilization + kuyruk bekleme + max kuyruk üzerinden sıralı darboğaz listesi (hesaplanmış sayılarla).
@@ -61,10 +68,11 @@ def analyze_bottlenecks(result: SimResult) -> dict:
         )
     for rc in resource_constraints:
         if rc["saturated"]:
-            findings.append(f"Kaynak {rc['vehicle']} doygun (kullanım %{rc['utilization'] * 100:.1f}).")
+            pool = _POOL_LABEL.get(rc["vehicle"], rc["vehicle"])
+            findings.append(f"{pool} doygun (kullanım %{rc['utilization'] * 100:.1f}).")
     if total > 0:
         dom = max(shares, key=shares.get)
-        findings.append(f"Ürün başına süre dağılımında en büyük pay: {dom} (%{shares[dom] * 100:.1f}).")
+        findings.append(f"Ürün başına süre dağılımında en büyük pay: {BREAKDOWN_LABELS[dom].lower()} (%{shares[dom] * 100:.1f}).")
     return {
         "bottleneck_station_id": bid,
         "ranking": ranking,

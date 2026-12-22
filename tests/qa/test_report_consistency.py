@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 
 import pytest
 
+from backend.analytics.kpi_labels import kpi_label
 from backend.reporting import builder
 
 NOT_COMPUTED = "hesaplanamadı"
@@ -100,12 +101,12 @@ def test_html_has_14_sections_in_order_and_images(html):
 
 def test_html_kpi_table_equals_simresult(html, analysis):
     k = analysis.baseline_sim.kpis.model_dump()
-    rows = {r[0]: r[1] for r in html.tables["KPI'lar (baseline)"][1:]}
-    assert set(rows) == set(k)
+    rows = {r[0]: r[1] for r in html.tables["KPI'lar (mevcut durum)"][1:]}
+    assert set(rows) == {kpi_label(n) for n in k} and len(rows) == len(k)
     for name, v in k.items():
-        assert num(rows[name]) == pytest.approx(v, abs=0.006), name      # tablo 2 ondalık gösterir
-    assert num(rows["completed"]) == analysis.baseline_sim.kpis.completed == 62
-    assert num(rows["throughput_per_hour"]) == pytest.approx(7.75)
+        assert num(rows[kpi_label(name)]) == pytest.approx(v, abs=0.006), name      # tablo 2 ondalık gösterir
+    assert num(rows[kpi_label("completed")]) == analysis.baseline_sim.kpis.completed == 62
+    assert num(rows[kpi_label("throughput_per_hour")]) == pytest.approx(7.75)
 
 
 def test_html_executive_summary_numbers(html, analysis):
@@ -151,9 +152,9 @@ def test_html_station_stats_and_bottleneck_ranking(html, analysis):
 def test_html_comparison_and_alternatives_match(html, analysis):
     cmp = analysis.comparison
     rows = {r[0]: r for r in html.tables["KPI karşılaştırması"][1:]}
-    assert set(rows) == {d.name for d in cmp.deltas}
+    assert set(rows) == {kpi_label(d.name) for d in cmp.deltas}
     for d in cmp.deltas:
-        r = rows[d.name]
+        r = rows[kpi_label(d.name)]
         assert num(r[2]) == pytest.approx(d.baseline, abs=0.006)
         assert num(r[3]) == pytest.approx(d.scenario, abs=0.006)
         assert num(r[4]) == pytest.approx(d.delta_abs, abs=0.006)
@@ -166,7 +167,7 @@ def test_html_comparison_and_alternatives_match(html, analysis):
 
 def test_html_methodology_records_seeds(html, analysis):
     meth = {r[0]: r[1] for r in html.tables["Parametreler"][1:]}
-    assert meth["Baseline seed"] == "42"
+    assert meth["Mevcut durum seed"] == "42"
     assert meth["Optimizasyon seed"] == str(analysis.optimization.config.seed)
     assert meth["Replikasyon"] == "1"
     sc = {r[0]: r[1] for r in html.tables["Simülasyon konfigürasyonu"][1:]}
@@ -191,7 +192,7 @@ def test_excel_cells_equal_simresult_and_flow(report_bundle, analysis):
     kpi_rows: dict = {}
     for r in wb["KPI"].iter_rows(values_only=True):       # ilk tablo = baseline KPI'ları (sonrakiler 'improvement')
         if r and r[0]:
-            kpi_rows.setdefault(r[0], r[1])
+            kpi_rows.setdefault(r[1], r[2])                # sütunlar: KPI (Türkçe), iç ad, değer
     k = analysis.baseline_sim.kpis
     assert kpi_rows["throughput_per_hour"] == pytest.approx(k.throughput_per_hour)
     assert kpi_rows["completed"] == k.completed
@@ -200,11 +201,11 @@ def test_excel_cells_equal_simresult_and_flow(report_bundle, analysis):
     ft = {r[0]: r for r in wb["From-To"].iter_rows(values_only=True) if r and r[0]}
     assert ft["Toplam (D_total)"][1] == pytest.approx(analysis.flow.total_distance_m_per_hour)
     meth = {r[0]: r[1] for r in wb["Metodoloji"].iter_rows(values_only=True) if r and r[0]}
-    assert meth["Baseline seed"] == 42
+    assert meth["Mevcut durum seed"] == 42
     bn = [r for r in wb["Darboğaz"].iter_rows(values_only=True) if r and r[0] == 1]
     assert bn and bn[0][1] == analysis.bottlenecks["bottleneck_station_id"]
-    comp = {r[0]: r for r in wb["Karşılaştırma"].iter_rows(values_only=True) if r and r[0]}
-    assert comp["throughput_per_hour"][3] == pytest.approx(
+    comp = {r[1]: r for r in wb["Karşılaştırma"].iter_rows(values_only=True) if r and r[0]}
+    assert comp["throughput_per_hour"][4] == pytest.approx(
         next(d.scenario for d in analysis.comparison.deltas if d.name == "throughput_per_hour"))
 
 

@@ -25,8 +25,17 @@ _FT_LABEL = {
     "distance": ("m", "İstasyonlar arası mesafe (m)"),
 }
 _MAX_CELL_TEXT_CELLS = 400
-_WRAP = 170
+_MAX_CELL_TEXT_BINS = 18
+# Arayüz figürleri 600–1200 px genişlikte gösterir: dipnot en dar genişliğe göre sarılır.
+_WRAP = 100
 _LINE_PX = 15
+_MARGIN_L = 135
+_MARGIN_R = 40
+_LABEL_MAX = 40
+_ROW_PX = 32          # karşılaştırmada istasyon satırı yüksekliği
+_PANEL_GAP_PX = 44
+_COMPARE_TOP = 92
+_MODE_LABEL = {"network": "koridor ağı", "euclidean": "kuş uçuşu", "manhattan": "Manhattan"}
 
 
 # --------------------------------------------------------------------------- yardımcılar
@@ -39,6 +48,24 @@ def _clock(sec: float) -> str:
 
 def _bin_labels(edges: list[float]) -> list[str]:
     return [f"{_clock(a)}–{_clock(b)}" for a, b in zip(edges[:-1], edges[1:], strict=False)]
+
+
+def _short_label(label: str) -> str:
+    """Uzun senaryo adını kısaltır: ' — ' sonrasındaki ayrıntı atılır, hâlâ uzunsa '…' ile kesilir."""
+    head = label.split(" — ")[0].strip() or label
+    return head if len(head) <= _LABEL_MAX else head[: _LABEL_MAX - 1].rstrip() + "…"
+
+
+def _cell_font(n_bins: int) -> int:
+    return 12 if n_bins <= 10 else (10 if n_bins <= 13 else 8)
+
+
+def _title(text: str) -> dict:
+    return {"text": text, "x": 0.01, "font": {"size": 15}}
+
+
+def _warning(*lines: str) -> str:
+    return "".join(f"<br><span style='font-size:12px;color:{_WARN}'>{ln}</span>" for ln in lines)
 
 
 def _is_util(grid: TimeGrid) -> bool:
@@ -95,14 +122,14 @@ def _grid_trace(grid: TimeGrid, rows: list[tuple[str, str]], zmin: float, zmax: 
         z.append(vals)
         text.append([_fmt_cell(grid, v) for v in vals])
         custom.append([[name, labels[j], _fmt_hover(grid, vals[j])] for j in range(n_bins)])
-    show_text = len(rows) * n_bins <= _MAX_CELL_TEXT_CELLS
+    show_text = len(rows) * n_bins <= _MAX_CELL_TEXT_CELLS and n_bins <= _MAX_CELL_TEXT_BINS
     metric = _METRIC_LABEL.get(grid.metric, grid.metric)
     return go.Heatmap(
         z=z, x=list(range(n_bins)), y=list(range(len(rows))),
         zmin=zmin, zmax=zmax, colorscale=_UTIL_SCALE if _is_util(grid) else _QUEUE_SCALE,
         xgap=2, ygap=2, hoverongaps=False,
         text=text if show_text else None, texttemplate="%{text}" if show_text else None,
-        textfont={"size": 12}, customdata=custom,
+        textfont={"size": _cell_font(n_bins)}, customdata=custom,
         hovertemplate="<b>%{customdata[0]}</b><br>Aralık: %{customdata[1]}<br>"
                       f"{metric}: %{{customdata[2]}}<extra></extra>",
         showscale=showscale,
@@ -124,47 +151,57 @@ def _empty_figure(title: str, msg: str) -> go.Figure:
                        font={"size": 14, "color": "#616161"})
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
-    fig.update_layout(title={"text": title, "x": 0.01}, plot_bgcolor="white", paper_bgcolor="white",
+    fig.update_layout(title=_title(title), plot_bgcolor="white", paper_bgcolor="white",
                       font=_FONT, margin={"l": 40, "r": 40, "t": 70, "b": 40})
     return fig
 
 
-def _style_axes(fig: go.Figure, rows: list[tuple[str, str]], grid: TimeGrid, col: int | None) -> None:
-    kw = {"row": 1, "col": col} if col else {}
+def _style_axes(fig: go.Figure, rows: list[tuple[str, str]], grid: TimeGrid, row: int | None) -> None:
+    kw = {"row": row, "col": 1} if row else {}
     labels = _bin_labels(grid.bin_edges_s)
     n = len(labels)
     step = max(1, -(-n // 12))  # çok dilimde etiketleri seyrelt
     fig.update_xaxes(tickmode="array", tickvals=list(range(0, n, step)),
                      ticktext=[labels[j] for j in range(0, n, step)], range=[-0.5, n - 0.5],
-                     title_text="Zaman aralığı (saat:dakika)", tickangle=-35 if n > 6 else 0,
-                     showgrid=False, zeroline=False, **kw)
+                     title_text="Zaman aralığı (saat:dakika)", title_standoff=14, tickangle=-35 if n > 6 else 0,
+                     automargin=True, showgrid=False, zeroline=False, **kw)
     fig.update_yaxes(tickmode="array", tickvals=list(range(len(rows))), ticktext=[r[1] for r in rows],
-                     range=[len(rows) - 0.5, -0.5], title_text="İstasyon" if col in (None, 1) else None,
-                     showgrid=False, zeroline=False, **kw)
+                     range=[len(rows) - 0.5, -0.5], title_text="İstasyon", title_standoff=14,
+                     automargin=True, showgrid=False, zeroline=False, **kw)
 
 
-def _shade_warmup(fig: go.Figure, grid: TimeGrid, n_rows: int, col: int | None) -> bool:
+def _shade_warmup(fig: go.Figure, grid: TimeGrid, n_rows: int, axis: int = 1) -> bool:
     warm = _warm_bins(grid)
     if not warm:
         return False
-    xref = "x" if not col or col == 1 else f"x{col}"
-    yref = "y" if not col or col == 1 else f"y{col}"
+    suffix = "" if axis == 1 else str(axis)
     for j in warm:
-        fig.add_shape(type="rect", xref=xref, yref=yref, x0=j - 0.5, x1=j + 0.5, y0=-0.5, y1=n_rows - 0.5,
-                      fillcolor=_WARM_FILL, line={"color": "#9e9e9e", "width": 1, "dash": "dot"}, layer="above")
-    fig.add_annotation(xref=xref, yref="paper", x=(warm[0] + warm[-1]) / 2, y=1.0, yanchor="bottom",
-                       text="ısınma", showarrow=False, font={"size": 10, "color": "#616161"})
+        fig.add_shape(type="rect", xref=f"x{suffix}", yref=f"y{suffix}", x0=j - 0.5, x1=j + 0.5, y0=-0.5,
+                      y1=n_rows - 0.5, fillcolor=_WARM_FILL,
+                      line={"color": "#9e9e9e", "width": 1, "dash": "dot"}, layer="above")
+    fig.add_annotation(xref=f"x{suffix}", yref=f"y{suffix} domain", x=(warm[0] + warm[-1]) / 2, y=1.0,
+                       yanchor="bottom", text="ısınma", showarrow=False, font={"size": 10, "color": "#616161"})
     return True
 
 
-def _footer(fig: go.Figure, lines: list[str], bottom: int) -> None:
-    fig.update_layout(margin={"l": 125, "r": 40, "t": 90, "b": bottom})
-    if lines:
-        wrapped = _wrap_lines(lines)
-        # Notlar alt kenar boşluğunun en altına, satır sayısı kadar yer ayrılarak yerleştirilir (kırpılmaz).
+def _axis_px(labels: list[str], angled: bool) -> int:
+    """Plot alanının altında eksen etiketleri + eksen başlığı için gereken yükseklik (px)."""
+    longest = max((len(x) for x in labels), default=0)
+    ticks = int(longest * 6.5 * 0.58) + 14 if angled else 20
+    return ticks + 48
+
+
+def _footer(fig: go.Figure, lines: list[str], axis_px: int, top: int = 90) -> int:
+    """Kenar boşluklarını kurar, dipnotu eksenin altına yerleştirir; alt boşluğu (px) döndürür."""
+    wrapped = _wrap_lines(lines)
+    bottom = axis_px + _LINE_PX * len(wrapped) + 16
+    fig.update_layout(margin={"l": _MARGIN_L, "r": _MARGIN_R, "t": top, "b": bottom})
+    if wrapped:
+        # xshift: dipnot figürün sol kenarına yakın başlar; dar (600 px) genişlikte de sağdan kesilmez.
         fig.add_annotation(text="<br>".join(wrapped), xref="paper", yref="paper", x=0, y=0,
-                           yshift=-(bottom - _LINE_PX * len(wrapped) - 8), xanchor="left", yanchor="top", showarrow=False, align="left",
-                           font={"size": 10, "color": "#616161"})
+                           xshift=-(_MARGIN_L - 12), yshift=-(axis_px + 8), xanchor="left", yanchor="top",
+                           showarrow=False, align="left", font={"size": 10, "color": "#616161"})
+    return bottom
 
 
 def _footer_lines(grids: list[TimeGrid], warm: bool) -> list[str]:
@@ -178,10 +215,6 @@ def _footer_lines(grids: list[TimeGrid], warm: bool) -> list[str]:
                 seen.add(n)
                 lines.append(n)
     return lines
-
-
-def _bottom_for(lines: list[str], base: int, n_bins: int) -> int:
-    return base + _LINE_PX * len(_wrap_lines(lines)) + (40 if n_bins > 6 else 0)
 
 
 # --------------------------------------------------------------------------- tek grid
@@ -199,26 +232,26 @@ def time_grid_figure(grid: TimeGrid, title: str = "", zmax: float | None = None)
         zmin, zhi = 0.0, zmax if zmax is not None else _vmax([grid])
     fig = go.Figure(_grid_trace(grid, rows, zmin, zhi, True, _cbar(metric, grid)))
     _style_axes(fig, rows, grid, None)
-    warm = _shade_warmup(fig, grid, len(rows), None)
+    warm = _shade_warmup(fig, grid, len(rows))
     t = base_title
     if grid.truncated:
-        t += f"<br><span style='font-size:12px;color:{_WARN}'>UYARI: olay logu kesildi; son dilimler eksik olabilir.</span>"
-    fig.update_layout(title={"text": t, "x": 0.01}, plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+        t += _warning("UYARI: olay logu kesildi; son dilimler eksik olabilir.")
+    fig.update_layout(title=_title(t), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
     lines = _footer_lines([grid], warm)
     if grid.truncated:
         lines.append("Olay logu kesildiği için son dilimler eksik olabilir.")
     lines.append(f"Gösterilen replikasyon: {grid.replication_shown}.")
-    bottom = _bottom_for(lines, 90, n_bins)
-    _footer(fig, lines, bottom)
-    fig.update_layout(height=max(380, 50 * len(rows) + bottom + 90))
+    bottom = _footer(fig, lines, _axis_px(_bin_labels(grid.bin_edges_s), n_bins > 6))
+    fig.update_layout(height=max(380, 44 * len(rows) + bottom + 90))
     return fig
 
 
 # --------------------------------------------------------------------------- karşılaştırma
 def time_grid_compare_figure(before: TimeGrid, after: TimeGrid, labels: tuple[str, str] = ("Önce", "Sonra")) -> go.Figure:
-    """İki TimeGrid yan yana, ORTAK renk ölçeği."""
+    """İki TimeGrid alt alta (2 satır), ORTAK renk ölçeği ve tek renk çubuğu."""
     metric = _METRIC_LABEL.get(before.metric, before.metric)
-    title = f"{metric} — {labels[0]} / {labels[1]}"
+    title = f"{metric} karşılaştırması"
+    short = (_short_label(labels[0]), _short_label(labels[1]))
     rows: list[tuple[str, str]] = []
     seen: set[str] = set()
     for g in (before, after):
@@ -232,24 +265,39 @@ def time_grid_compare_figure(before: TimeGrid, after: TimeGrid, labels: tuple[st
         zmin, zmax = 0.0, 1.0
     else:
         zmin, zmax = 0.0, _vmax([before, after])
-    fig = make_subplots(rows=1, cols=2, subplot_titles=labels, horizontal_spacing=0.06, shared_yaxes=True)
+    panel = max(110, _ROW_PX * len(rows))
+    plot_h = 2 * panel + _PANEL_GAP_PX
+    fig = make_subplots(rows=2, cols=1, subplot_titles=short, vertical_spacing=_PANEL_GAP_PX / plot_h)
     fig.add_trace(_grid_trace(before, rows, zmin, zmax, False, ""), row=1, col=1)
-    fig.add_trace(_grid_trace(after, rows, zmin, zmax, True, _cbar(metric, after)), row=1, col=2)
+    fig.add_trace(_grid_trace(after, rows, zmin, zmax, True, _cbar(metric, after)), row=2, col=1)
     _style_axes(fig, rows, before, 1)
     _style_axes(fig, rows, after, 2)
-    fig.update_yaxes(title_text=None, showticklabels=False, row=1, col=2)
+    if before.bin_edges_s == after.bin_edges_s:   # aynı zaman ekseni: etiketler yalnız altta
+        fig.update_xaxes(showticklabels=False, title_text=None, row=1, col=1)
+    else:
+        plot_h += _axis_px(_bin_labels(before.bin_edges_s), True)
+        fig = _respace(fig, panel, plot_h)
     warm = _shade_warmup(fig, before, len(rows), 1)
     warm = _shade_warmup(fig, after, len(rows), 2) or warm
     if before.truncated or after.truncated:
-        who = [lb for lb, g in zip(labels, (before, after), strict=True) if g.truncated]
-        title += (f"<br><span style='font-size:12px;color:{_WARN}'>UYARI: olay logu kesildi "
-                  f"({', '.join(who)}); son dilimler eksik olabilir.</span>")
-    fig.update_layout(title={"text": title, "x": 0.01}, plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+        who = [lb for lb, g in zip(short, (before, after), strict=True) if g.truncated]
+        title += _warning("UYARI: olay logu kesildi; son dilimler eksik olabilir.", f"({', '.join(who)})")
+    fig.update_layout(title=_title(title), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
     lines = [f"Her iki panel ortak renk ölçeğini kullanır ({zmin:g}–{zmax:g})."]
     lines += _footer_lines([before, after], warm)
-    bottom = _bottom_for(lines, 90, max(len(before.bin_edges_s), len(after.bin_edges_s)) - 1)
-    _footer(fig, lines, bottom)
-    fig.update_layout(height=max(400, 50 * len(rows) + bottom + 90))
+    n_bins = len(after.bin_edges_s) - 1
+    top = _COMPARE_TOP + (30 if before.truncated or after.truncated else 0)
+    bottom = _footer(fig, lines, _axis_px(_bin_labels(after.bin_edges_s), n_bins > 6), top)
+    fig.update_layout(height=top + plot_h + bottom)
+    return fig
+
+
+def _respace(fig: go.Figure, panel: int, plot_h: int) -> go.Figure:
+    """Üst panelin de zaman etiketleri varsa paneller arasına yer açar."""
+    frac = panel / plot_h
+    fig.update_yaxes(domain=[1 - frac, 1.0], row=1, col=1)
+    fig.update_yaxes(domain=[0.0, frac], row=2, col=1)
+    fig.layout.annotations[1].y = frac
     return fig
 
 
@@ -287,7 +335,7 @@ def from_to_figure(m: FromToMatrix, value: str = "moves", title: str = "") -> go
     custom = [[[names[i], names[j]] for j in range(n)] for i in range(n)]
     fig = go.Figure(go.Heatmap(
         z=z, x=list(range(n)), y=list(range(n)), colorscale=_FT_SCALE, xgap=2, ygap=2, hoverongaps=False,
-        zmin=0, zmax=max([v for r in z for v in r if v is not None] or [1.0]), text=text, texttemplate="%{text}", textfont={"size": 12}, customdata=custom,
+        zmin=0, zmax=max([v for r in z for v in r if v is not None] or [1.0]), text=text, texttemplate="%{text}", textfont={"size": 12 if n <= 10 else 9}, customdata=custom,
         hovertemplate="Kaynak: <b>%{customdata[0]}</b><br>Hedef: <b>%{customdata[1]}</b><br>"
                       f"{label.split(' (')[0]}: %{{z:.2f}} {unit}<extra></extra>",
         colorbar={"title": {"text": unit, "side": "right"}, "thickness": 14, "len": 0.9}))
@@ -295,18 +343,18 @@ def from_to_figure(m: FromToMatrix, value: str = "moves", title: str = "") -> go
         fig.add_shape(type="rect", x0=i - 0.5, x1=i + 0.5, y0=i - 0.5, y1=i + 0.5,
                       fillcolor="rgba(224,224,224,0.85)", line={"color": "#bdbdbd", "width": 1}, layer="above")
     fig.update_xaxes(title_text="Hedef", tickmode="array", tickvals=list(range(n)), ticktext=names,
-                     range=[-0.5, n - 0.5], tickangle=-35 if n > 6 else 0, showgrid=False, zeroline=False)
+                     range=[-0.5, n - 0.5], tickangle=-35 if n > 6 else 0, title_standoff=18, automargin=True,
+                     showgrid=False, zeroline=False)
     fig.update_yaxes(title_text="Kaynak", tickmode="array", tickvals=list(range(n)), ticktext=names,
-                     range=[n - 0.5, -0.5], showgrid=False, zeroline=False)
+                     range=[n - 0.5, -0.5], title_standoff=14, automargin=True, showgrid=False, zeroline=False)
     t = base
     if m.mode != "network":
-        t += (f"<br><span style='font-size:12px;color:{_WARN}'>UYARI: mesafe modu '{m.mode}'; "
-              "değerler yaklaşık mesafedir (koridor ağı yolu değil).</span>")
-    fig.update_layout(title={"text": t, "x": 0.01}, plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
-    lines = [f"Toplam taşıma yükü: {m.total_metres_per_hour:.1f} m/sa (mod: {m.mode}). "
+        t += _warning(f"UYARI: mesafe modu '{_MODE_LABEL.get(m.mode, m.mode)}';",
+                      "değerler yaklaşık mesafedir (koridor ağı yolu değil).")
+    fig.update_layout(title=_title(t), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+    lines = [f"Toplam taşıma yükü: {m.total_metres_per_hour:.1f} m/sa (mod: {_MODE_LABEL.get(m.mode, m.mode)}). "
              "Boş hücre = o yönde hareket yok; soluk köşegen = aynı istasyon."]
     lines += list(m.notes)
-    bottom = _bottom_for(lines, 90, n)
-    _footer(fig, lines, bottom)
-    fig.update_layout(height=max(420, 50 * n + bottom + 90))
+    bottom = _footer(fig, lines, _axis_px(names, n > 6))
+    fig.update_layout(height=max(420, 44 * n + bottom + 90))
     return fig

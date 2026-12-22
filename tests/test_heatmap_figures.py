@@ -158,3 +158,23 @@ def test_png_export(tmp_path):
         p = os.path.join(out, f"{name}.png")
         f.write_image(p, width=1200, height=700, scale=2)
         assert os.path.getsize(p) > 5000
+
+
+def test_compare_stacked_shared_axis_and_short_titles():
+    long = "Alternatif 2: Yerel arama — kullanıcı ağırlıkları w(mesafe=1, yürüyüş=0.5, yakınlık=0.2, alan=0)"
+    fig = time_grid_compare_figure(make_grid(), make_grid(), ("Mevcut", long))
+    assert fig.layout.yaxis.domain[0] > fig.layout.yaxis2.domain[1]   # alt alta
+    assert list(fig.layout.xaxis.domain) == list(fig.layout.xaxis2.domain)
+    assert list(fig.layout.xaxis2.ticktext)[0] == "00:00–01:00"
+    assert list(fig.layout.yaxis2.ticktext) == NAMES
+    assert [a.text for a in fig.layout.annotations[:2]] == ["Mevcut", "Alternatif 2: Yerel arama"]
+    assert "ağırlıkları" not in fig.layout.title.text
+    assert fig.layout.height > time_grid_figure(make_grid()).layout.height
+
+
+def test_footnotes_are_wrapped_for_narrow_widths():
+    g = make_grid(notes=["Çok uzun bir açıklama notu. " * 20])
+    for fig in (time_grid_figure(g), time_grid_compare_figure(g, g), from_to_figure(make_ft())):
+        note = next(a for a in fig.layout.annotations if a.yref == "paper" and a.yshift)
+        assert max(len(line) for line in note.text.split("<br>")) <= 100
+        assert -note.yshift + 15 * (note.text.count("<br>") + 1) <= fig.layout.margin.b

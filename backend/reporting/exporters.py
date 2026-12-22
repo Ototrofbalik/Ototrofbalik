@@ -9,8 +9,9 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
-FIG_SIZES = {"before_after": (1500, 650), "kpi_deltas": (1000, None), "heatmap_util": (1200, None),
-             "heatmap_queue": (1200, None), "heatmap_from_to": (1200, None), "heatmap_compare": (1600, None)}
+# Genişlik küçük tutulur: A4/HTML'e ölçeklenince figür yazıları okunur kalır (yükseklik None: figür belirler).
+FIG_SIZES = {"before_after": (1500, 650), "kpi_deltas": (900, None), "heatmap_util": (900, None),
+             "heatmap_queue": (900, None), "heatmap_from_to": (900, None), "heatmap_compare": (900, None)}
 DEFAULT_FIG_SIZE = (1000, 650)
 
 
@@ -59,6 +60,19 @@ def export_html(ctx: dict, out_dir: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- PDF
+_KEEP_ROWS = 20
+
+
+def _col_widths(t: dict, avail: float) -> list[float]:
+    """Sütun genişlikleri içeriğin uzunluğuyla orantılı (kısa/uzun uçları sınırlanmış)."""
+    weights = []
+    for j, head in enumerate(t["columns"]):
+        longest = max([len(str(head))] + [len(fmt(row[j])) for row in t["rows"]])
+        weights.append(min(max(longest, 9), 34))
+    total = sum(weights)
+    return [avail * w / total for w in weights]
+
+
 def _register_font() -> tuple[str, str]:
     """Türkçe karakterler için DejaVu Sans (matplotlib ile birlikte gelir)."""
     from reportlab.pdfbase import pdfmetrics
@@ -82,6 +96,7 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
+        CondPageBreak,
         Image,
         KeepTogether,
         Paragraph,
@@ -111,48 +126,76 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
                         Paragraph(escape(f"Oluşturulma (UTC): {ctx['generated_at']} · Proje: {ctx['project_id']}"), body)]
     if ctx["data_label"]:
         story += [Spacer(1, 4), Paragraph(escape(ctx["data_label"]), label)]
+    frame_h = page[1] - 30 * mm - 12
+
+    def height(flowables: list[Any]) -> float:
+        return sum(f.wrap(avail_w, frame_h)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flowables)
+
     for s in ctx["sections"]:
-        story.append(Paragraph(escape(f"{s['no']}. {s['title']}"), h2))
-        for p in s["paragraphs"]:
-            story.append(Paragraph(escape(p), body))
-        for b in s["bullets"]:
-            story.append(Paragraph("• " + escape(b), body))
+        # blocks[0] bölüm başlığı + metin; sonrakiler tablo/figür grupları
+        head: list[Any] = [Paragraph(escape(f"{s['no']}. {s['title']}"), h2)]
+        head += [Paragraph(escape(p), body) for p in s["paragraphs"]]
+        head += [Paragraph("• " + escape(b), body) for b in s["bullets"]]
+        blocks: list[list[Any]] = []
         for t in s["tables"]:
-            story.append(Paragraph(escape(t["caption"]), cap))
             data = [[Paragraph(escape(str(c)), cellh) for c in t["columns"]]]
             data += [[Paragraph(escape(fmt(v)), cell) for v in row] for row in t["rows"]]
-            tbl = Table(data, repeatRows=1, colWidths=[avail_w / len(t["columns"])] * len(t["columns"]))
+            tbl = Table(data, repeatRows=1, colWidths=_col_widths(t, avail_w))
             tbl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e0")),
                                      ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#edf2f7")),
                                      ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-            story.append(tbl)
+            blocks.append([Paragraph(escape(t["caption"]), cap), tbl])
         for key in s["figures"]:
             png = figure_png(ctx, key)
             w, h = PILImage.open(io.BytesIO(png)).size
             width = min(avail_w, 230 * mm)
-            height = width * h / w
-            max_h = page[1] - 55 * mm
-            if height > max_h:
-                width, height = width * max_h / height, max_h
-            story.append(KeepTogether([Image(io.BytesIO(png), width=width, height=height),
-                                       Paragraph(escape(ctx["_figures"][key]["caption"]), cap)]))
+            img_h = width * h / w
+            max_h = page[1] - 45 * mm
+            if img_h > max_h:
+                width, img_h = width * max_h / img_h, max_h
+            blocks.append([KeepTogether([Image(io.BytesIO(png), width=width, height=img_h),
+                                         Paragraph(escape(ctx["_figures"][key]["caption"]), cap)])])
+        # Başlık sayfa sonunda, kısa tablo da iki sayfaya bölünmüş kalmasın: sığmıyorsa yeni sayfaya geçilir.
+        for i, block in enumerate(blocks or [[]]):
+            group = head + block if i == 0 else block
+            if not block:
+                need = height(group)
+            elif isinstance(block[-1], KeepTogether):
+                img, caption = block[-1]._content
+                need = height(group[:-1]) + height([img, caption])
+            elif len(block[-1]._cellvalues) - 1 <= _KEEP_ROWS:
+                need = height(group)
+            else:   # uzun tablo bölünebilir; en az birkaç satırı başlıkla birlikte başlasın
+                need = height(group[:-1]) + 80
+            story.append(CondPageBreak(min(need, frame_h)))
+            story += group
     doc.build(story)
     return path
 
 
 # --------------------------------------------------------------------------- Excel
+def _with_internal(t: dict) -> tuple[list[str], list[list[Any]]]:
+    """KPI tablolarında makine-okur iç ad kaybolmaz: Türkçe adın yanına "iç ad" sütunu (yalnız Excel)."""
+    names = t.get("internal")
+    if names is None:
+        return t["columns"], t["rows"]
+    cols = [t["columns"][0], "iç ad", *t["columns"][1:]]
+    return cols, [[r[0], n, *r[1:]] for n, r in zip(names, t["rows"], strict=True)]
+
+
 def _write_table(ws: Any, t: dict, row0: int) -> int:
     from openpyxl.styles import Font, PatternFill
 
     ws.cell(row=row0, column=1, value=t["caption"]).font = Font(bold=True)
-    for j, c in enumerate(t["columns"], start=1):
+    columns, rows = _with_internal(t)
+    for j, c in enumerate(columns, start=1):
         cell = ws.cell(row=row0 + 1, column=j, value=c)
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="EDF2F7")
-    for i, row in enumerate(t["rows"], start=row0 + 2):
+    for i, row in enumerate(rows, start=row0 + 2):
         for j, v in enumerate(row, start=1):
             ws.cell(row=i, column=j, value=v if isinstance(v, (int, float, str, bool)) or v is None else str(v))
-    return row0 + 2 + len(t["rows"]) + 1
+    return row0 + 2 + len(rows) + 1
 
 
 def _autowidth(ws: Any) -> None:

@@ -5,13 +5,16 @@ Optimizasyon sonucu elle yazılmış sayılarla değil, gerçek compute_routes/r
 """
 from __future__ import annotations
 
+import re
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
 
 from backend.analytics.bottleneck import analyze_bottlenecks
+from backend.analytics.kpi_labels import KPI_LABELS, kpi_label
 from backend.demo.demo_factory import build_demo_project
 from backend.layout import editing
 from backend.layout.validation import validate_layout
@@ -71,6 +74,12 @@ def _table(ctx, key):
     raise AssertionError(key)
 
 
+def _by_internal(ctx, key):
+    """KPI tablosu satırları iç ada göre (gösterim adı Türkçedir, iç ad tablo üstverisindedir)."""
+    t = _table(ctx, key)
+    return dict(zip(t["internal"], t["rows"], strict=True))
+
+
 def test_fourteen_sections_in_order(project, baseline, opt):
     ctx = builder.build_report_context(project, baseline["sim"], opt)
     assert [s["no"] for s in ctx["sections"]] == list(range(1, 15))
@@ -84,9 +93,9 @@ def test_numbers_match_sources(project, baseline, opt):
     assert n["d_total_m_per_hour"] == baseline["flow"].total_distance_m_per_hour
     assert n["throughput_per_hour"] == sim.kpis.throughput_per_hour
     assert n["seed"] == sim.seed == project.sim_config.seed
-    kp = dict(_table(ctx, "kpis")["rows"])
-    assert kp["throughput_per_hour"] == sim.kpis.throughput_per_hour
-    assert kp["completed"] == sim.kpis.completed
+    kp = _by_internal(ctx, "kpis")
+    assert kp["throughput_per_hour"][:2] == [kpi_label("throughput_per_hour"), sim.kpis.throughput_per_hour]
+    assert kp["completed"][1] == sim.kpis.completed
     ft = _table(ctx, "from_to")["rows"]
     assert len(ft) == len(baseline["flow"].cells)
     assert sum(r[4] for r in ft) == pytest.approx(baseline["flow"].total_distance_m_per_hour)
@@ -100,7 +109,7 @@ def test_numbers_match_sources(project, baseline, opt):
     # önerilen alternatif + karşılaştırma
     best = opt.alternatives[0]
     assert n["best_d_total_m_per_hour"] == best.flow.total_distance_m_per_hour
-    cmp_rows = {r[0]: r for r in _table(ctx, "comparison")["rows"]}
+    cmp_rows = _by_internal(ctx, "comparison")
     assert cmp_rows["throughput_per_hour"][2] == sim.kpis.throughput_per_hour
     assert cmp_rows["throughput_per_hour"][3] == best.sim.kpis.throughput_per_hour
     assert cmp_rows["flow.total_distance_m_per_hour"][2] == baseline["flow"].total_distance_m_per_hour
@@ -111,7 +120,7 @@ def test_numbers_match_sources(project, baseline, opt):
 def test_savings_from_cost_and_roi_not_computed(project, baseline, opt):
     ctx = builder.build_report_context(project, baseline["sim"], opt)
     sv = {r[0]: r[1] for r in _table(ctx, "savings")["rows"]}
-    assert sv["tasarruf"] == pytest.approx(sv["baseline taşıma maliyeti"] - sv["senaryo taşıma maliyeti"])
+    assert sv["tasarruf"] == pytest.approx(sv["mevcut durum taşıma maliyeti"] - sv["senaryo taşıma maliyeti"])
     assert ctx["numbers"]["travel_cost_saving_per_hour"] == pytest.approx(sv["tasarruf"])
     text = " ".join(p for s in ctx["sections"] if s["id"] == "improvement_kpis" for p in s["paragraphs"])
     assert "ROI hesaplanamadı" in text
@@ -148,7 +157,7 @@ def test_assumptions_and_data_label(project, baseline):
 def test_methodology_has_seed(project, baseline, opt):
     ctx = builder.build_report_context(project, baseline["sim"], opt)
     meth = dict(_table(ctx, "methodology")["rows"])
-    assert meth["Baseline seed"] == baseline["sim"].seed
+    assert meth["Mevcut durum seed"] == baseline["sim"].seed
     assert meth["Optimizasyon seed"] == opt.config.seed
 
 
@@ -176,7 +185,6 @@ def test_pdf_export(exported):
     _, files = exported
     data = files["pdf"].read_bytes()
     assert data.startswith(b"%PDF") and len(data) > 20_000
-    import re
     assert len(re.findall(rb"/Type\s*/Page\b", data)) >= 3
     assert b"/Subtype /Image" in data or b"/Subtype/Image" in data
 
@@ -186,10 +194,10 @@ def test_excel_export(exported, baseline, opt):
     wb = load_workbook(files["xlsx"])
     assert {"KPI", "İstasyonlar", "From-To", "Olay Özeti", "Karşılaştırma"} <= set(wb.sheetnames)
     ws = wb["KPI"]
-    vals = [r[1].value for r in ws.iter_rows() if r[0].value == "throughput_per_hour"]
-    assert vals[0] == baseline["sim"].kpis.throughput_per_hour   # KPI tablosu
-    assert baseline["sim"].kpis.throughput_per_hour in [r[2].value for r in ws.iter_rows()
-                                                        if r[0].value == "throughput_per_hour"]   # iyileştirme tablosu
+    rows = [[c.value for c in r] for r in ws.iter_rows() if r[1].value == "throughput_per_hour"]   # "iç ad" sütunu
+    assert all(r[0] == kpi_label("throughput_per_hour") for r in rows)
+    assert rows[0][2] == baseline["sim"].kpis.throughput_per_hour   # KPI tablosu
+    assert baseline["sim"].kpis.throughput_per_hour in [r[3] for r in rows[1:]]   # iyileştirme tablosu
     ft = wb["From-To"]
     assert any(c.value == baseline["flow"].cells[0].from_id for row in ft.iter_rows() for c in row)
     cmp_ws = wb["Karşılaştırma"]
@@ -206,3 +214,63 @@ def test_png_export(exported):
         assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     assert zipfile.is_zipfile(exported[1]["xlsx"])
     assert isinstance(exported[1]["xlsx"], Path)
+
+
+class _VisibleText(HTMLParser):
+    """Görünen metin + img alt; Metodoloji bölümü ve stil hariç."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts: list[str] = []
+        self._skip = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "style" or (tag == "section" and a.get("id") == "methodology"):
+            self._skip = True
+        if not self._skip and a.get("alt"):
+            self.parts.append(a["alt"])
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "section"):
+            self._skip = False
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def _raw_names(text: str) -> list[str]:
+    raw = [*KPI_LABELS, "queue_s", "utilization", "operator", "baseline", "local_search", "simulated_annealing",
+           "entity_completed", "raw_material"]
+    return [n for n in raw if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text, re.IGNORECASE)]
+
+
+def test_no_raw_internal_names_in_html(exported):
+    ctx, files = exported
+    p = _VisibleText()
+    p.feed(files["html"].read_text(encoding="utf-8"))
+    text = "\n".join(p.parts)
+    assert kpi_label("avg_wip") in text
+    assert _raw_names(text) == []
+
+
+def test_no_raw_internal_names_in_excel_name_column_and_figures(exported):
+    ctx, files = exported
+    wb = load_workbook(files["xlsx"])
+    for name in wb.sheetnames:
+        if name == "Metodoloji":
+            continue
+        first_col = "\n".join(str(r[0]) for r in wb[name].iter_rows(values_only=True) if r and r[0] is not None)
+        assert _raw_names(first_col) == [], name
+    for key, item in ctx["_figures"].items():
+        for trace in item["fig"].data:
+            if trace.type == "bar":
+                axis = trace.y if trace.orientation == "h" else trace.x
+                assert _raw_names("\n".join(map(str, axis))) == [], key
+
+
+def test_bottleneck_findings_are_turkish(baseline):
+    findings = " ".join(analyze_bottlenecks(baseline["sim"])["findings"])
+    assert "Operatör havuzu doygun" in findings and "kuyrukta bekleme" in findings
+    assert _raw_names(findings) == []
