@@ -289,7 +289,7 @@ def test_long_names_bounded_in_titles(demo):
     assert [a.name for a in heads] == ["panel:1", "panel:2"]
     for a, word in zip(heads, ("Önce", "Sonra"), strict=True):
         assert word in a.text and "1540 m/sa" in a.text and a.hovertext == long.name
-        assert max(len(line) for line in a.text.replace("<sup>", "").replace("</sup>", "").split("<br>")) <= 24
+        assert max(len(line) for line in a.text.replace("<sup>", "").replace("</sup>", "").split("<br>")) <= 34      # tam genişlik panel (~280 px çizim alanı)
     for f in (spaghetti_figure(long, rs, m), layout_figure(long), heatmap_figure(long, rs, m)):
         assert max(len(line) for line in f.layout.title.text.split("<br>")) <= 60
 
@@ -310,3 +310,44 @@ def test_crowded_station_labels_do_not_overlap(demo):
     for i, a in enumerate(boxes):
         for b in boxes[i + 1:]:
             assert chart_mod._overlap(a["box"], b["box"]) < 1e-9, (a["text"], b["text"])
+
+
+def _sonra(demo):
+    """Sıkışık 'sonra' yerleşimi: komşu istasyonlar 4-6 m arayla."""
+    p = demo[0]
+    lay = p.layout
+    for sid, x, y in (("ship", 4, 16), ("pack", 8, 12), ("qc", 10, 4), ("asm", 16.5, 4.5), ("raw", 19.5, 14.5),
+                      ("drill", 24, 13), ("cut", 24, 5)):
+        lay = move_workstation(lay, sid, x, y)
+    edges = derive_flow_edges(p)
+    rs = compute_routes(lay, edges)
+    return lay, rs, compute_flow_metrics(lay, edges, rs, p)
+
+
+@pytest.mark.parametrize("build", [_sonra, _crowded, lambda d: (d[0].layout, d[1], d[2])])
+def test_badges_and_arrows_do_not_cover_station_labels(demo, build):
+    lay, rs, m = build(demo)
+    fig = spaghetti_figure(lay, rs, m)
+    ppm = chart_mod._ref_ppm(lay)
+    boxes = chart_mod._label_boxes(lay, list(_offset_paths(list(rs.routes), lay).values()))
+    half = chart_mod._BADGE_HALF_PX / ppm - 1e-6
+    points = [(a.x, a.y) for a in _anns(fig, "move:")]
+    points += [(x, y) for t in _arrows(fig) for x, y in zip(t.x, t.y, strict=True)]
+    for sid, v in boxes.items():
+        x0, y0, x1, y1 = v["box"]
+        for x, y in points[:len(_anns(fig, "move:"))]:
+            assert not (x0 - half < x < x1 + half and y0 - half < y < y1 + half), (sid, x, y)
+        for x, y in points[len(_anns(fig, "move:")):]:
+            assert not (x0 < x < x1 and y0 < y < y1), (sid, x, y)
+
+
+def test_before_after_stacked_full_names(demo):
+    p, rs, m = demo
+    lay, rs2, m2 = _sonra(demo)
+    fig = before_after_figure((p.layout, rs, m), (lay, rs2, m2))
+    top, bot = fig.layout.yaxis.domain, fig.layout.yaxis2.domain
+    assert bot[1] < top[0] and tuple(fig.layout.xaxis.domain) == tuple(fig.layout.xaxis2.domain) == (0.0, 1.0)
+    assert fig.layout.yaxis2.scaleanchor == "x2" and fig.layout.xaxis.range == fig.layout.xaxis2.range
+    assert fig.layout.height >= 700
+    for a in _anns(fig, "station:"):
+        assert a.text.replace("<br>", " ") == a.hovertext
