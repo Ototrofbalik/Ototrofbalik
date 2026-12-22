@@ -95,6 +95,7 @@ def global_css() -> str:
 input::placeholder, textarea::placeholder {{color: {t.FOG};}}
 
 [data-testid="stForm"] {{border: none; padding: 0;}}
+[data-testid="stChatMessage"] {{padding: 0; gap: .5rem; background: transparent;}}
 [data-testid="stMarkdownContainer"] strong {{font-weight: 500;}}
 [data-testid="stMarkdownContainer"] code {{color: {t.GRAPHITE}; background: {t.ASH};}}
 .st-key-assistant_close {{display: none;}}

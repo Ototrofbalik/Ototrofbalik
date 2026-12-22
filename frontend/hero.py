@@ -417,7 +417,7 @@ def isometric_svg(layout: Layout, bottleneck_id: str | None = None) -> str:
     css = (f".ff-iso text{{font-family:{font}}}.ff-iso .ff-numbers{{display:none}}"
            "@media (max-width:640px){.ff-iso .ff-names{display:none}.ff-iso .ff-numbers{display:inline}}")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" class="ff-iso" viewBox="{vb[0]:.1f} {vb[1]:.1f} {vb[2]:.1f} {vb[3]:.1f}" '
-            f'width="100%" preserveAspectRatio="xMidYMid meet" style="display:block;width:100%;height:auto;max-height:56vh" '
+            f'width="100%" preserveAspectRatio="xMidYMid meet" style="display:block;width:100%;height:auto;max-height:max(280px,calc(100vh - 460px))" '
             f'role="img" aria-label="{_esc(aria)}"><style>{css}</style>{"".join(out)}{wide}{narrow}</svg>')
 
 

@@ -38,6 +38,7 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
     L: list[str] = ["Tesis analizi (Gemini kullanılmadan, yerel hesaplama modülleriyle):"]
     if project.data_label:
         L.append(f"Veri: {project.data_label}")
+    L.append("")
     v = a.validation
     n_err = sum(1 for i in v.issues if i.severity.value == "error")
     n_warn = len(v.issues) - n_err
@@ -46,7 +47,7 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
         for i in [x for x in v.issues if x.severity.value == "error"][:5]:
             L.append(f"  * {i.code}: {i.message}")
         L.append("Layout geçersiz olduğu için akış, simülasyon ve optimizasyon çalıştırılmadı.")
-        return "\n".join(L + _tail(a, notes))
+        return "\n".join([*L, "", *_tail(a, notes)])   # boş satır: kapanış notu listeye yapışmasın
     if a.flow is not None:
         f = a.flow
         L.append(f"- Malzeme akışı: toplam taşıma mesafesi {f.total_distance_m_per_hour:.1f} m/saat "
@@ -70,22 +71,24 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
                  + (f", en iyi: {o.best_alternative_id}" if o.best_alternative_id else ", uygulanabilir en iyi yok") + ".")
         best = next((x for x in o.alternatives if x.id == o.best_alternative_id), None)
         if best is not None:
-            L.append(f"  En iyi alternatifte taşıma mesafesi mevcut duruma göre %{abs(best.distance_reduction_pct):.1f} "
+            L.append(f"  - En iyi alternatifte taşıma mesafesi mevcut duruma göre %{abs(best.distance_reduction_pct):.1f} "
                      f"{'azaldı' if best.distance_reduction_pct >= 0 else 'arttı'} ({best.flow.total_distance_m_per_hour:.1f} m/saat).")
         if o.target_met is not None:
-            L.append(f"  Hedef azaltma {'sağlandı' if o.target_met else 'sağlanamadı'}.")
-        L.extend(f"  Not: {n}" for n in o.infeasibility_notes[:3])
+            L.append(f"  - Hedef azaltma {'sağlandı' if o.target_met else 'sağlanamadı'}.")
+        L.extend(f"  - Not: {n}" for n in o.infeasibility_notes[:3])
     c = a.comparison
     if c is not None:
         for d in c.deltas:
             if d.name in ("throughput_per_hour", "avg_cycle_time_s", "flow.total_distance_m_per_hour"):
                 verdict = {True: "iyileşme", False: "kötüleşme", None: "belirsiz"}[d.better]
                 pct = f" (%{d.delta_pct:.1f})" if d.delta_pct is not None else ""
-                L.append(f"  {kpi_label(d.name)}: {d.baseline:.2f} -> {d.scenario:.2f} {d.unit}{pct}, {verdict}")
+                L.append(f"  - {kpi_label(d.name)}: {d.baseline:.2f} -> {d.scenario:.2f} {d.unit}{pct}, {verdict}")
         if c.savings:
-            L.append("  Tasarruf (taşıma maliyeti, saat başına): " + ", ".join(f"{k}={v:.2f}" for k, v in c.savings.items()))
-        L.extend(f"  Not: {n}" for n in c.notes[:3])
-    return "\n".join(L + _tail(a, notes))
+            sv, cur = c.savings, project.cost.currency if project.cost else ""
+            L.append(f"  - Taşıma maliyeti: {sv['baseline_travel_cost_per_hour']:.2f} -> {sv['scenario_travel_cost_per_hour']:.2f} "
+                     f"{cur}/saat, tasarruf {sv['travel_cost_per_hour']:.2f} {cur}/saat")
+        L.extend(f"  - Not: {n}" for n in c.notes[:3])
+    return "\n".join([*L, "", *_tail(a, notes)])   # boş satır: kapanış notu listeye yapışmasın
 
 
 def _tail(a: FacilityAnalysis, notes: list[str] | None) -> list[str]:
