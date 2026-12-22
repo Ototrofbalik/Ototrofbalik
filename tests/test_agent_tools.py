@@ -411,7 +411,7 @@ def test_offline_analysis_without_consent_runs_deterministic_pipeline(ex, demo):
     edges = demo.flow_edges or derive_flow_edges(demo)
     flow = compute_flow_metrics(demo.layout, edges, compute_routes(demo.layout, edges), demo)
     assert f"{flow.total_distance_m_per_hour:.1f} m/saat" in reply.text      # sayı nesneden
-    assert "GEÇERLİ" in reply.text and "throughput" in reply.text
+    assert "GEÇERLİ" in reply.text and "verim 7.75 ürün/saat" in reply.text
     assert any(t.tool == "analyze_facility" for t in reply.tool_calls)
     assert reply.artifacts and reply.artifacts[0].endswith(".html")
 

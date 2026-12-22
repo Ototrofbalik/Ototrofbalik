@@ -54,7 +54,7 @@ def test_offline_analysis_text_for_invalid_layout_has_no_numbers(db, tmp_path):
         "Bu tesisi analiz et", "demo-project")
     assert "GEÇERSİZ" in reply.text and "çalıştırılmadı" in reply.text
     assert "Malzeme akışı" not in reply.text and "Darboğaz istasyonu" not in reply.text
-    assert "throughput" not in reply.text
+    assert "verim" not in reply.text.lower() and "throughput" not in reply.text
 
 
 def test_empty_layout_without_products_gives_explicit_error(demo_project):

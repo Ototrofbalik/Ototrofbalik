@@ -177,7 +177,7 @@ def test_offline_agent_runs_full_analysis_without_key_or_client(db, tmp_path):
     assert reply.requests_used == 0 and reply.tokens_used == 0
     t = reply.text
     assert "AI asistanı devre dışı" in t and "ÖRNEK / VARSAYIMSAL" in t
-    assert "1540.0 m/saat" in t and "seed=42" in t and "Darboğaz istasyonu: drill" in t
+    assert "1540.0 m/saat" in t and "seed=42" in t and "Darboğaz istasyonu: Drilling (drill)" in t
     assert "alternatif üretildi" in t
     assert any(Path(a).exists() for a in reply.artifacts)
 
