@@ -114,7 +114,9 @@ def close_panel() -> None:
 def render_panel(ctx: state.Ctx, prompt: str | None = None) -> None:
     pid = ctx.project.id if ctx.project else None
     st.subheader("AI Asistanı")
-    st.button("Kapat", key="assistant_close", type="tertiary", on_click=close_panel)
+    if st.button("Kapat", key="assistant_close", type="tertiary"):
+        close_panel()
+        st.rerun()
     status, detail = gemini_status_text()
     mod = load_orchestrator()
     st.caption(f"Gemini: **{status}** — {detail}")

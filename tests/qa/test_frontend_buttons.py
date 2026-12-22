@@ -16,7 +16,7 @@ from tests.qa.conftest import REPO
 
 APP = str(REPO / "frontend" / "streamlit_app.py")
 REAL_CALL_ROOTS = {"state", "services", "editing", "ai_panel", "agent", "builder", "orchestrator"}
-UI_ONLY_BUTTONS = {"reset_draft"}   # bilinçli: oturumdaki layout taslağını kayıtlı layout'a sıfırlar
+UI_ONLY_BUTTONS = {"reset_draft", "assistant_close"}   # bilinçli: oturumdaki layout taslağını kayıtlı layout'a sıfırlar
 REAL_CALL_NAMES = {"apply", "ask_agent", "offline_analysis", "action_run_simulation", "action_optimize",
                    "generate_report", "action_load_demo", "guarded"}
 
@@ -406,3 +406,16 @@ def test_ai_panel_approve_and_reject_buttons_work_end_to_end(app, tmp_path):
     rej[0].click().run()
     assert len(services.list_layout_versions("demo-project")) == 2
     assert "reddedildi" in app.session_state["chat"][-1][1]
+
+
+@pytest.mark.parametrize("page", ["Simulation", "Digital Twin"])
+def test_assistant_close_button_really_closes_panel(app, page):
+    """UI_ONLY 'Kapat' düğmesi: panel kapanır, 'Asistan' anahtarı da kapalı görünür (iki tercih de ayrı sınanır)."""
+    _demo(app)
+    _page(app, page)
+    app.toggle(key="ai_toggle").set_value(True).run()
+    assert "assistant_close" in [b.key for b in app.button]
+    _btn(app, "assistant_close").click().run()
+    assert not app.exception
+    assert "assistant_close" not in [b.key for b in app.button]
+    assert app.toggle(key="ai_toggle").value is False
