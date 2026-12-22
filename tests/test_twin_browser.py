@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from backend.twin.render import render_twin_html
-from backend.twin.schema import TwinData
+from backend.twin.schema import ConsistencyItem, TwinData
 
 ROOT = Path(__file__).parent
 FIXTURE = ROOT / "fixtures" / "twin_mini.json"
@@ -76,3 +76,24 @@ def test_narrow_screen_has_no_horizontal_scroll(need_browser, tmp_path):
     res = _run(render_twin_html(_fx(), "Dar"), tmp_path, 360, 800, "250")
     assert res["errors"] == []
     assert res["bodyOverflowX"] is False
+
+
+def test_mismatch_opens_consistency_details_with_turkish_names(need_browser, tmp_path):
+    d = _fx()
+    sid, name = d.scene.stations[0].id, d.scene.stations[0].name
+    d.consistency = {
+        "completed_units": ConsistencyItem(twin=1, sim=1, ok=True),
+        f"util_{sid}": ConsistencyItem(twin=0.1, sim=0.2, ok=False, note=f"{sid} doluluk"),
+        f"maxq_{sid}": ConsistencyItem(twin=1, sim=1, ok=True, note=f"{sid} maks. kuyruk"),
+        "busy_s_operator": ConsistencyItem(twin=1, sim=1, ok=True, note="operator meşgul süresi (s)"),
+    }
+    res = _run(render_twin_html(d, "Uyuşmaz"), tmp_path, 690, 900, "0")
+    assert res["errors"] == []
+    cons = res["cons"]
+    assert cons["open"] is True
+    assert cons["summary"].startswith("✗ 1/4")
+    for label in (f"{name} doluluk", f"{name} maks. kuyruk", "Operatör meşgul süresi (s)"):
+        assert label in cons["text"]
+    for raw in ("util ", "util_", "maxq", "busy_s"):
+        assert raw not in cons["text"]
+    assert "tutmuyor" in cons["alert"]   # dar ekranda KPI'ların altında da görünür
