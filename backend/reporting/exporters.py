@@ -10,7 +10,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 # Genişlik küçük tutulur: A4/HTML'e ölçeklenince figür yazıları okunur kalır (yükseklik None: figür belirler).
-FIG_SIZES = {"before_after": (1500, 650), "kpi_deltas": (900, None), "heatmap_util": (900, None),
+FIG_SIZES = {"before_after": (1000, None), "layout_current": (800, None), "layout_proposed": (800, None),
+             "spaghetti_current": (800, None), "heatmap_current": (800, None), "kpi_deltas": (900, None), "heatmap_util": (900, None),
              "heatmap_queue": (900, None), "heatmap_from_to": (900, None), "heatmap_compare": (900, None)}
 DEFAULT_FIG_SIZE = (1000, 650)
 
