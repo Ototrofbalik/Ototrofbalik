@@ -45,6 +45,15 @@ def _calls_in(nodes) -> list[str]:
     return out
 
 
+def _after_button(test, call, names) -> list:
+    """`if <tıklandı> and state.action_x(): st.rerun()` biçiminde iş, `and` zincirinde düğmeden SONRA çağrılır."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        for pos, operand in enumerate(test.values):
+            if any(n is call or (isinstance(n, ast.Name) and n.id in names) for n in ast.walk(operand)):
+                return test.values[pos + 1:]
+    return []
+
+
 def _is_real(calls: list[str]) -> bool:
     return any(c.split(".")[0] in REAL_CALL_ROOTS or c in REAL_CALL_NAMES for c in calls)
 
@@ -65,14 +74,13 @@ def test_every_button_handler_calls_a_real_service():
                     dead.append(f"{where} download_button veri yok")
                 continue
             # düğme doğrudan bir If testinde mi, yoksa bir değişkene mi atanıyor?
-            handler = None
+            handler, names = None, []
             for i in ifs:
                 if any(c is call for c in ast.walk(i.test)):
                     handler = i
                     break
             if handler is None:
                 p = parents.get(call)
-                names = []
                 if isinstance(p, ast.Assign):
                     names = [t.id for t in p.targets if isinstance(t, ast.Name)]
                 for i in ifs:
@@ -85,7 +93,7 @@ def test_every_button_handler_calls_a_real_service():
             key = next((k.value.value for k in call.keywords if k.arg == "key" and isinstance(k.value, ast.Constant)), None)
             if key in UI_ONLY_BUTTONS:       # yalnız yerel taslağı atar (kayıt yok) — dinamik testte ayrıca doğrulanır
                 continue
-            if not _is_real(_calls_in(handler.body)):
+            if not _is_real(_calls_in(handler.body + _after_button(handler.test, call, names))):
                 dead.append(f"{where} işleyici gövdesi servis çağırmıyor: {_calls_in(handler.body)}")
     assert total >= 20, total       # beklenen düğme sayısı (kontrol: avlanan düğme sayısı)
     assert unbound == [], unbound
@@ -114,20 +122,40 @@ def _demo(at):
 
 
 def _page(at, name):
-    at.sidebar.radio[0].set_value(name).run()
+    at.radio(key="page").set_value(name).run()
     assert not at.exception, [e.value for e in at.exception]
     return at
+
+
+def _top(at, key):
+    """Üst birincil çift Dashboard'da kahraman bölüme aittir; kabuk düğmelerine başka sayfadan basılır."""
+    if at.radio(key="page").value == "Dashboard":
+        _page(at, "Simulation")
+    _btn(at, key).click().run()
+
+
+def _panel(at):
+    """Asistan paneli varsayılan kapalıdır."""
+    at.toggle(key="ai_toggle").set_value(True).run()
+    assert not at.exception
+    return at
+
+
+def _ask(at, text):
+    at.chat_input(key="ai_chat").set_value(text).run()
+    assert not at.exception, [e.value for e in at.exception]
 
 
 def test_ten_pages_render_without_exception_or_error(app):
     _demo(app)
     app.session_state["project_id"] = "demo-project"
+    _panel(app)
     # simülasyon + optimizasyon olmadan
     for page in PAGES:
         _page(app, page)
         assert not app.error, (page, [e.value for e in app.error])
     assert len(PAGES) == 11 and "Digital Twin" in PAGES   # master prompt'taki 10 sayfa + Digital Twin
-    _btn(app, "top_sim").click().run()
+    _top(app, "top_sim")
     for page in PAGES:                   # simülasyon varken de
         _page(app, page)
         assert not app.error, (page, [e.value for e in app.error])
@@ -143,7 +171,7 @@ def test_top_demo_and_settings_demo_load_real_project(app):
 
 def test_run_simulation_button_persists_real_run(app):
     _demo(app)
-    _btn(app, "top_sim").click().run()
+    _top(app, "top_sim")
     runs = services.list_simulation_runs("demo-project")
     assert len(runs) == 1 and runs[0]["seed"] == 42 and runs[0]["throughput_per_hour"] == pytest.approx(7.75)
     assert any("verim 7.75" in s.value for s in app.success)
@@ -163,7 +191,7 @@ def test_sim_form_uses_form_parameters(app):
 
 
 def test_suggested_actions_buttons(app):
-    _demo(app)
+    _panel(_demo(app))
     _btn(app, "sugg_sim").click().run()
     assert len(services.list_simulation_runs("demo-project")) == 1
     assert not any(b.key == "sugg_sim" for b in app.button)                # sonuç var -> öneri kalkar
@@ -195,7 +223,7 @@ def test_optimize_form_apply_and_scenario_pages(app):
 
 def test_export_report_button_creates_files_and_rows(app, tmp_path):
     _demo(app)
-    _btn(app, "top_sim").click().run()
+    _top(app, "top_sim")
     _btn(app, "top_export").click().run()
     assert not app.exception and not app.error
     rows = services.list_reports("demo-project")
@@ -210,7 +238,7 @@ def test_export_report_button_creates_files_and_rows(app, tmp_path):
 
 def test_reports_page_generate_button(app):
     _demo(app)
-    _btn(app, "top_sim").click().run()
+    _top(app, "top_sim")
     _page(app, "Reports")
     app.multiselect(key="rep_fmt").set_value(["HTML"])
     app.text_area(key="rep_ai").input("Darboğaz drill.")
@@ -228,17 +256,15 @@ def test_report_without_simulation_is_refused_visibly(app):
     assert services.list_reports("demo-project") == []
 
 
-def test_ai_panel_offline_buttons_and_form(app):
-    _demo(app)
+def test_ai_panel_offline_buttons_and_chat_bar(app):
+    _panel(_demo(app))
     _btn(app, "ai_offline").click().run()
     assert not app.exception
     chat = app.session_state["chat"]
     assert chat[0] == ("user", "Bu tesisi analiz et")
     assert "material_flow_routes: D_total=1540.0 m/sa" in chat[1][1]
-    # sohbet formu: anahtar yok -> offline agent
-    app.text_area(key="ai_msg").input("Bu tesisi analiz et")
-    _btn(app, label="Gönder").click().run()
-    assert not app.exception
+    # alttaki sohbet çubuğu: anahtar yok -> offline agent
+    _ask(app, "Bu tesisi analiz et")
     last = app.session_state["chat"][-1][1]
     assert "AI asistanı devre dışı" in last and "1540.0 m/saat" in last
     # AI Engineer sayfası düğmesi
@@ -302,7 +328,7 @@ def test_layout_designer_invalid_draft_blocked_unless_forced(app):
 
 def test_scenario_switch_and_comparison_page(app):
     _demo(app)
-    _btn(app, "top_sim").click().run()
+    _top(app, "top_sim")
     # ikinci sim farklı seed ile (Process Flow formu)
     _page(app, "Simulation")
     app.number_input(key="sim_seed").set_value(7)
@@ -358,14 +384,15 @@ def test_ai_panel_approve_and_reject_buttons_work_end_to_end(app, tmp_path):
 
     _demo(app)
     app.session_state["_agent"] = _agent_with_pending(tmp_path)
-    app.text_area(key="ai_msg").input("raw istasyonunu 0.3 m yukarı taşı")
-    _btn(app, label="Gönder").click().run()
-    assert not app.exception
+    _ask(app, "raw istasyonunu 0.3 m yukarı taşı")
     assert len(services.list_layout_versions("demo-project")) == 1                  # onaysız: değişmedi
     appr = [b for b in app.button if b.key and b.key.startswith("appr_")]
     rej = [b for b in app.button if b.key and b.key.startswith("rej_")]
     assert len(appr) == 1 and len(rej) == 1
-    appr[0].click().run()
+    app.toggle(key="ai_toggle").set_value(False).run()                              # kapalıyken uyarı görünür
+    assert any("Onay bekleyen 1" in w.value for w in app.warning)
+    _panel(app)
+    next(b for b in app.button if b.key == appr[0].key).click().run()
     assert not app.exception
     vs = services.list_layout_versions("demo-project")
     assert len(vs) == 2                                                            # onaydan sonra yeni sürüm
@@ -373,8 +400,7 @@ def test_ai_panel_approve_and_reject_buttons_work_end_to_end(app, tmp_path):
     # ikinci öneri -> reddet -> değişmez
     app.session_state["_agent"].client.script.extend([
         Step.call("update_workstation", {"station_id": "cut", "y": 14.3}), Step.text("Hazır.")])
-    app.text_area(key="ai_msg").input("cut istasyonunu taşı")
-    _btn(app, label="Gönder").click().run()
+    _ask(app, "cut istasyonunu taşı")
     rej = [b for b in app.button if b.key and b.key.startswith("rej_")]
     assert len(rej) == 1
     rej[0].click().run()

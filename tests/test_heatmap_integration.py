@@ -179,23 +179,23 @@ def test_streamlit_pages_with_heatmaps(app):
     _btn(app, "top_demo").click().run()
     before = {}
     for page in ("Simulation", "Process Flow", "Scenario Comparison"):
-        app.sidebar.radio[0].set_value(page).run()
+        app.radio(key="page").set_value(page).run()
         assert not app.exception, page
         before[page] = _charts(app)
     _btn(app, "top_sim").click().run()
     assert not app.exception and not app.error
-    app.sidebar.radio[0].set_value("Simulation").run()
+    app.radio(key="page").set_value("Simulation").run()
     assert not app.exception and not app.error
     assert _charts(app) >= before["Simulation"] + 2
-    app.sidebar.radio[0].set_value("Process Flow").run()
+    app.radio(key="page").set_value("Process Flow").run()
     assert not app.exception and not app.error and _charts(app) >= 1
     app.radio(key="pf_value").set_value("metres").run()
     assert not app.exception and not app.error
     # ikinci koşu (farklı seed) -> Scenario Comparison'da karşılaştırma ısı haritası
-    app.sidebar.radio[0].set_value("Simulation").run()
+    app.radio(key="page").set_value("Simulation").run()
     app.number_input(key="sim_seed").set_value(43)
     next(b for b in app.button if b.label == "Simülasyonu çalıştır").click().run()
     assert not app.exception and not app.error
-    app.sidebar.radio[0].set_value("Scenario Comparison").run()
+    app.radio(key="page").set_value("Scenario Comparison").run()
     assert not app.exception and not app.error
     assert _charts(app) > before["Scenario Comparison"]

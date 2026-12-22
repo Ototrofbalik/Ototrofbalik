@@ -94,38 +94,40 @@ def offline_analysis(project_id: str) -> None:
         ("assistant", "Çevrimdışı analiz (hesaplanmış sonuçlar):\n" + "\n".join(lines + notes)))
 
 
-def render_panel(ctx: state.Ctx) -> None:
+def _answer(chat: list[tuple[str, str]], prompt: str, project_id: str) -> None:
+    """Sohbet çubuğundan gelen soruyu yanıtlar; cevap (veya hata) sohbet geçmişine eklenir."""
+    reply, err = ask_agent(prompt, project_id)
+    if err:
+        chat.append(("assistant", f"Hata: {err}"))
+        return
+    chat.append(("assistant", _render_reply(reply)))
+    if getattr(reply, "pending_changes", None):
+        st.session_state["pending_changes"] = True
+
+
+def render_panel(ctx: state.Ctx, prompt: str | None = None) -> None:
     pid = ctx.project.id if ctx.project else None
     st.subheader("AI Asistanı")
     status, detail = gemini_status_text()
     mod = load_orchestrator()
-    icon = {"Disabled": "⚪", "API Key Missing": "🟠"}.get(status, "🟡")
-    st.caption(f"{icon} Gemini: **{status}** — {detail}")
+    st.caption(f"Gemini: **{status}** — {detail}")
     if mod is None:
         st.info("AI modülü henüz hazır değil. Çevrimdışı analiz kullanılabilir.")
 
     chat: list[tuple[str, str]] = st.session_state.setdefault("chat", [])
-    box = st.container(height=260)
+    if prompt and pid:
+        chat.append(("user", prompt))
+    box = st.container(height=260, autoscroll=True)
     with box:
         if not chat:
-            st.caption("Henüz mesaj yok.")
+            st.caption("Henüz mesaj yok. Sorunuzu alttaki çubuğa yazın.")
         for role, text in chat[-20:]:
-            with st.chat_message(role):
+            with st.chat_message(role, avatar=":material/person:" if role == "user" else ":material/smart_toy:"):
                 st.markdown(text)
-
-    with st.form("ai_form", clear_on_submit=True):
-        msg = st.text_area("Mesaj", key="ai_msg", height=70, placeholder="örn. Bu tesisi analiz et")
-        sent = st.form_submit_button("Gönder", disabled=(pid is None or mod is None))
-    if sent and msg.strip() and pid:
-        chat.append(("user", msg.strip()))
-        reply, err = ask_agent(msg.strip(), pid)
-        if err:
-            chat.append(("assistant", f"⚠ {err}"))
-        else:
-            chat.append(("assistant", _render_reply(reply)))
-            if getattr(reply, "pending_changes", None):
-                st.session_state["pending_changes"] = True
-        st.rerun()
+        if prompt and pid:
+            with st.spinner("Asistan çalışıyor..."):
+                _answer(chat, prompt, pid)
+            st.rerun()
 
     if pid and st.button("Tesisi analiz et (çevrimdışı)", key="ai_offline"):
         chat.append(("user", "Bu tesisi analiz et"))
