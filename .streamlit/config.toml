@@ -1,0 +1,28 @@
+# Tasarım: docs/design_system.md, belirteçler: backend/theme.py
+[theme]
+base = "light"
+primaryColor = "#3E6AE1"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F4F4"
+textColor = "#393C41"
+linkColor = "#5C5E62"
+borderColor = "#D0D1D2"
+showWidgetBorder = false
+baseRadius = "4px"
+buttonRadius = "4px"
+font = "'Universal Sans Text', -apple-system, 'Segoe UI', Arial, sans-serif"
+headingFont = "'Universal Sans Display', -apple-system, 'Segoe UI', Arial, sans-serif"
+baseFontSize = 14
+baseFontWeight = 400
+headingFontSizes = ["40px", "28px", "17px", "14px", "14px", "14px"]
+headingFontWeights = [500, 500, 500, 500, 500, 500]
+dataframeBorderColor = "#EEEEEE"
+dataframeHeaderBackgroundColor = "#FFFFFF"
+redColor = "#B3261E"
+chartCategoricalColors = ["#3E6AE1", "#171A20", "#8E8E8E", "#B4C4F4", "#5C5E62"]
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
