@@ -3,12 +3,15 @@
 Renk = araç tipi, çizgi kalınlığı = frekans (hareket/saat, doğrusal min-max), ok = yön, rozet = hareket sırası.
 Ortak koridordaki rotalar yalnız GÖRSEL olarak paralel şeritlere ofsetlenir (Route/FlowMetrics nesnelerine yazılmaz;
 hover ve metrikler gerçek mesafeyi kullanır). Koridorlar metre cinsinden dikdörtgen dolgu olarak çizilir.
+Figür genişliği bilinmez (arayüzde ~340-1200 px): konumlar piksel kaydırmasıyla ve eksen alanına bağlı verilir;
+etiket/rozet/ok çakışmaları dar genişliğe karşılık gelen bir referans ölçekle (px/m) hesaplanır.
 Not: Route frekans taşımaz; frekans FlowMetrics.cells (from,to) hücresinden okunur. Aynı (from,to) çiftinde
 birden fazla araç varsa hücre toplamı her araç çizgisine yazılır (hover'da belirtilir).
 """
 from __future__ import annotations
 
 import math
+import textwrap
 from collections import Counter
 
 import plotly.graph_objects as go
@@ -35,6 +38,9 @@ W_MIN, W_MAX, W_SINGLE = 2.0, 9.0, 5.0
 MAX_BADGES = 30
 MAX_TABLE_ROWS = 12
 _BADGE_T = (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.15, 0.85)
+# Referans ölçek için varsayılan çizim alanı genişliği (px): tek figür ~340 px; önce/sonra paneli.
+_REF_PLOT_PX, _REF_PANEL_PX = 270, 200
+_LABEL_CHAR_PX, _LABEL_LINE_PX = 5.6, 13
 _Pt = tuple[float, float]
 _Box = tuple[float, float, float, float]
 
@@ -118,6 +124,24 @@ def _segments(path: list[_Pt]):
             yield a, b
 
 
+def _level_runs(segs: list[tuple]) -> list[tuple]:
+    """Aynı yönde devam eden segmentlere tek ofset verir: en çok paylaşılan (eşitse en uzun) segmentinki.
+    Böylece ortak parçadan tek kullanıcılı parçaya geçerken basamak oluşmaz."""
+    runs: list[list[tuple]] = []
+    for sg in segs:
+        if runs:
+            u0, u1 = runs[-1][-1][2], sg[2]
+            if abs(u0[0] * u1[1] - u0[1] * u1[0]) < 1e-9 and u0[0] * u1[0] + u0[1] * u1[1] > 0:
+                runs[-1].append(sg)
+                continue
+        runs.append([sg])
+    out: list[tuple] = []
+    for run in runs:
+        best = max(run, key=lambda g: g[5])
+        out += [(g[0], g[1], g[2], best[3], best[4]) for g in run]
+    return out
+
+
 def _offset_paths(routes_shown: list[Route], layout: Layout) -> dict[int, list[_Pt]]:
     """Rota başına görsel ofsetli polyline (yalnız network modu). Route nesnelerine DOKUNMAZ."""
     raw = {i: [(p.x, p.y) for p in r.points] for i, r in enumerate(routes_shown)}
@@ -180,11 +204,15 @@ def _offset_paths(routes_shown: list[Route], layout: Layout) -> dict[int, list[_
             u = ((b[0] - a[0]) / ln, (b[1] - a[1]) / ln)
             cx, cy = k[1][0] - k[0][0], k[1][1] - k[0][1]
             cl = math.hypot(cx, cy)
-            segs.append((a, b, u, (-cy / cl, cx / cl), seg_d(k, i)))   # normal: kanonik yönün solu
+            segs.append((a, b, u, (-cy / cl, cx / cl), seg_d(k, i), (len(seg_users[k]), ln)))   # normal: kanonik solu
         if not segs:
             out[i] = raw[i]
             continue
+        segs = _level_runs(segs)
         pts: list[_Pt] = [raw[i][0]]
+        n0, d0 = segs[0][3], segs[0][4]
+        if abs(d0) > 1e-9:      # uç noktalar gerçek kalır; kayma yalnız uçta kısa bir dik parça
+            pts.append((raw[i][0][0] + n0[0] * d0, raw[i][0][1] + n0[1] * d0))
         for s0, s1 in zip(segs, segs[1:], strict=False):
             _a0, p, u0, n0, d0 = s0
             _a1, _b1, u1, n1, d1 = s1
@@ -200,6 +228,9 @@ def _offset_paths(routes_shown: list[Route], layout: Layout) -> dict[int, list[_
                 pts.extend([q0, q1])    # bevel (miter patlaması)
             else:
                 pts.append(m)
+        n1, d1 = segs[-1][3], segs[-1][4]
+        if abs(d1) > 1e-9:
+            pts.append((raw[i][-1][0] + n1[0] * d1, raw[i][-1][1] + n1[1] * d1))
         pts.append(raw[i][-1])
         out[i] = pts
     return out
@@ -225,35 +256,114 @@ def _at(path: list[_Pt], cum: list[float], s: float) -> tuple[float, float, floa
     return a[0] + dx * t, a[1] + dy * t, math.degrees(math.atan2(dx, dy))
 
 
+# --------------------------------------------------------------------------- metin yardımcıları
+def _short(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def _layout_label(name: str, n: int) -> str:
+    """Uzun layout adında ayırt edici son parçayı ('... — Yerel arama') tutar ve kısaltır."""
+    return _short(name.rsplit(" — ", 1)[-1], n)
+
+
+def _wrap(text: str, width: int) -> str:
+    return "<br>".join(textwrap.wrap(text, width)) or text
+
+
+def _title(lines: list[str]) -> tuple[dict, int]:
+    """Sol üstte, figür (container) köşesine piksel dolgusuyla bağlı başlık ve gereken üst boşluk."""
+    text = "<br>".join(lines)
+    n = text.count("<br>") + 1
+    return ({"text": text, "font": {"size": 14}, "x": 0, "xref": "container", "xanchor": "left",
+             "y": 1, "yref": "container", "yanchor": "top", "pad": {"l": 8, "t": 14}}, 28 + 19 * n)
+
+
 # --------------------------------------------------------------------------- taban çizim
-def _label_boxes(layout: Layout, paths: list[list[_Pt]] | None) -> dict[str, dict]:
-    """İstasyon etiketi: istasyon DIŞINDA, üstte ya da altta (rota geçişi daha az olan kenar; eşitte üst)."""
+def _ref_ppm(layout: Layout, plot_px: int = _REF_PLOT_PX) -> float:
+    return plot_px / (layout.facility.width + 2)
+
+
+def _plot_height(layout: Layout) -> int:
     fac = layout.facility
+    return max(240, min(420, round(420 * (fac.height + 2) / (fac.width + 2))))
+
+
+def _label_variants(name: str) -> list[str]:
+    """Uzundan kısaya: tam ad, sonra iki satır ve baş harfler ya da ilk dört harf. Tam ad hover'dadır."""
+    words = name.split()
+    out = [name]
+    if len(words) > 1:
+        cut = min(range(1, len(words)), key=lambda k: max(len(" ".join(words[:k])), len(" ".join(words[k:]))))
+        out.append(" ".join(words[:cut]) + "<br>" + " ".join(words[cut:]))
+        out.append("".join(w[0] for w in words[:4]).upper())
+    else:
+        if len(name) > 5:
+            out.append(name[:4] + ".")
+    return out
+
+
+def _overlap(a: _Box, b: _Box) -> float:
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def _label_boxes(layout: Layout, paths: list[list[_Pt]] | None, ppm: float | None = None) -> dict[str, dict]:
+    """İstasyon etiketi yerleşimi (referans ölçekte metre kutuları). Öncelik: üst/alt (rota geçişi az olan),
+    sonra yan/iç; diğer etiket ve istasyonlarla çakışırsa daha kısa metin denenir."""
+    ppm = ppm or _ref_ppm(layout)
+    fac = layout.facility
+    feet = {s.id: (f.x, f.y, f.x2, f.y2) for s in layout.workstations for f in [s.footprint()]}
+    obstacles = [(o.rect.x, o.rect.y, o.rect.x2, o.rect.y2) for o in layout.obstacles]
     res: dict[str, dict] = {}
+
+    def crossings(box: _Box) -> int:
+        return sum(_seg_hits_box(a, b, box) for path in paths or [] for a, b in zip(path, path[1:], strict=False))
+
     for s in layout.workstations:
         r, c = s.footprint(), s.center()
-        w, h = len(s.name) * 0.25, 0.8
-        top = (c.x - w / 2, r.y2, c.x + w / 2, r.y2 + h)
-        bot = (c.x - w / 2, r.y - h, c.x + w / 2, r.y)
-        cnt = {"top": 0, "bot": 0}
-        for path in paths or []:
-            for a, b in zip(path, path[1:], strict=False):
-                cnt["top"] += _seg_hits_box(a, b, top)
-                cnt["bot"] += _seg_hits_box(a, b, bot)
-        side = "top" if cnt["top"] <= cnt["bot"] else "bot"
-        if side == "top" and r.y2 + 0.8 > fac.height:
-            side = "bot"
-        elif side == "bot" and r.y - 0.8 < 0:
-            side = "top"
-        if side == "top":
-            res[s.id] = {"box": top, "pos": {"x": c.x, "y": r.y2, "yanchor": "bottom", "yshift": 3}}
-        else:
-            res[s.id] = {"box": bot, "pos": {"x": c.x, "y": r.y, "yanchor": "top", "yshift": -3}}
+        chosen = None
+        crossed: dict | None = None      # çakışmasız ama rota üstünde kalan ilk (en uzun metinli) aday
+        fallback: tuple[float, dict] | None = None
+        for text in _label_variants(s.name):
+            parts = text.split("<br>")
+            w = (max(len(t) for t in parts) * _LABEL_CHAR_PX + 8) / ppm
+            h = (len(parts) * _LABEL_LINE_PX + 4) / ppm
+            gap = 2 / ppm
+            cands = [
+                ((c.x - w / 2, r.y2 + gap, c.x + w / 2, r.y2 + gap + h),
+                 {"x": c.x, "y": r.y2, "yanchor": "bottom", "yshift": 2}),
+                ((c.x - w / 2, r.y - gap - h, c.x + w / 2, r.y - gap),
+                 {"x": c.x, "y": r.y, "yanchor": "top", "yshift": -2}),
+                ((r.x2 + gap, c.y - h / 2, r.x2 + gap + w, c.y + h / 2),
+                 {"x": r.x2, "y": c.y, "xanchor": "left", "xshift": 2}),
+                ((r.x - gap - w, c.y - h / 2, r.x - gap, c.y + h / 2),
+                 {"x": r.x, "y": c.y, "xanchor": "right", "xshift": -2}),
+                ((c.x - w / 2, c.y - h / 2, c.x + w / 2, c.y + h / 2), {"x": c.x, "y": c.y}),
+            ]
+            free: list[tuple[int, int, int, dict]] = []
+            for rank, (box, pos) in enumerate(cands):
+                area = w * h
+                out_area = area - _overlap(box, (-2.0, -1.0, fac.width + 2.0, fac.height + 2.5))
+                bad = out_area + sum(_overlap(box, v["box"]) for v in res.values())
+                bad += sum(_overlap(box, f) for sid, f in feet.items() if sid != s.id)
+                bad += sum(_overlap(box, o) for o in obstacles)
+                entry = {"box": box, "pos": pos, "text": text}
+                if bad < 1e-9:
+                    free.append((0 if rank < 2 else 1, crossings(box), rank, entry))
+                if fallback is None or bad / area < fallback[0]:
+                    fallback = (bad / area, entry)
+            if free:
+                best = min(free, key=lambda t: (t[1] > 0, *t[:3]))
+                if best[1] == 0:
+                    chosen = best[3]
+                    break
+                crossed = crossed or best[3]
+        res[s.id] = chosen or crossed or fallback[1]
     return res
 
 
 def _draw_base(fig: go.Figure, layout: Layout, row: int | None = None, col: int | None = None,
-               bad_ids: set[str] | None = None, paths: list[list[_Pt]] | None = None) -> dict[str, dict]:
+               bad_ids: set[str] | None = None, paths: list[list[_Pt]] | None = None,
+               ppm: float | None = None) -> dict[str, dict]:
     bad_ids = bad_ids or set()
     sp = _sp(row, col)
     fac = layout.facility
@@ -292,22 +402,27 @@ def _draw_base(fig: go.Figure, layout: Layout, row: int | None = None, col: int 
         fig.add_shape(type="rect", x0=r.x, y0=r.y, x1=r.x2, y1=r.y2, layer="below",
                       line={"color": _RED if bad else _STATION_LINE, "width": 3 if bad else 1.5},
                       fillcolor="rgba(214,39,40,0.40)" if bad else _STATION_FILL, **sp)
-    labels = _label_boxes(layout, paths)
+    labels = _label_boxes(layout, paths, ppm)
     for s in layout.workstations:
         bad = s.id in bad_ids
         fig.add_annotation(
-            text=s.name, showarrow=False, bgcolor="rgba(255,255,255,0.88)", bordercolor=_STATION_LINE,
-            borderwidth=1, borderpad=2, font={"size": 11, "color": _RED if bad else "#212121"},
+            text=labels[s.id]["text"], hovertext=s.name, showarrow=False, bgcolor="rgba(255,255,255,0.88)",
+            bordercolor=_STATION_LINE, borderwidth=1, borderpad=1,
+            font={"size": 10, "color": _RED if bad else "#212121"},
             name=f"station:{s.id}", **labels[s.id]["pos"], **sp)
     return labels
 
 
 def _style_axes(fig: go.Figure, layout: Layout, row: int | None = None, col: int | None = None) -> None:
+    """1:1 ölçek; iki eksen de 'domain' ile daralır (aralık tesis sınırlarında kalır). Izgara kapalı:
+    Plotly ızgarayı istasyon dolgularının üstüne çiziyor."""
     fac = layout.facility
     sp = _sp(row, col)
     anchor = "x" if (row is None or (row, col) == (1, 1)) else f"x{(col or 1)}"
-    fig.update_xaxes(range=[-1, fac.width + 1], title_text="x (m)", constrain="domain", **sp)
-    fig.update_yaxes(range=[-1, fac.height + 1], title_text="y (m)", scaleanchor=anchor, scaleratio=1, **sp)
+    fig.update_xaxes(range=[-1, fac.width + 1], title_text="x (m)", constrain="domain",
+                     showgrid=False, zeroline=False, **sp)
+    fig.update_yaxes(range=[-1, fac.height + 1], title_text="y (m)", scaleanchor=anchor, scaleratio=1,
+                     constrain="domain", showgrid=False, zeroline=False, **sp)
 
 
 def _cell_moves(metrics: FlowMetrics) -> dict[tuple[str, str], float]:
@@ -334,40 +449,56 @@ def _width(freq: float, fmin: float, fmax: float) -> float:
     return W_MIN + (W_MAX - W_MIN) * (freq - fmin) / (fmax - fmin)
 
 
-def _pick_badge(path: list[_Pt], cum: list[float], placed: list[_Pt], blocked: list[_Box]) -> float:
+def _pick_badge(path: list[_Pt], cum: list[float], placed: list[_Pt], blocked: list[_Box], sep: float) -> float:
     total = cum[-1]
-    for t in _BADGE_T:
-        x, y, _ = _at(path, cum, t * total)
-        if all(math.dist((x, y), q) >= 1.2 for q in placed) and not any(_in_box((x, y), b) for b in blocked):
-            return t * total
+    fine = tuple(k / 40 for k in range(4, 37))
+    for min_sep in (sep, 0.6 * sep):
+        for t in _BADGE_T + fine:
+            x, y, _ = _at(path, cum, t * total)
+            if all(math.dist((x, y), q) >= min_sep for q in placed) and not any(_in_box((x, y), b) for b in blocked):
+                return t * total
     return 0.5 * total
 
 
-def _arrow_positions(total: float, badge_s: float | None, path: list[_Pt], cum: list[float]) -> list[float]:
-    if total < 8:
-        pos = [0.33 * total, 0.66 * total]
+def _arrow_positions(path: list[_Pt], cum: list[float], stations: list[_Box], badges: list[_Pt],
+                     labels: list[_Box], clear: float) -> list[float]:
+    """Ok konumları (yay uzunluğu): yalnız istasyon ayak izleri DIŞINDA; köşe, rozet ve etiketten uzak.
+    Yer darsa rozet/köşe koşulu gevşetilir, ayak izi koşulu asla."""
+    total = cum[-1]
+    step = min(0.2, total / 40)
+    outside = []
+    for k in range(int(total / step) + 1):
+        s = k * step
+        x, y, _ = _at(path, cum, s)
+        if not any(_in_box((x, y), b, 0.2) for b in stations):
+            outside.append((s, (x, y)))
+    if not outside:
+        return []
+    length = len(outside) * step
+    n = max(1, min(8, int(length / 4)))
+    for factor, corner in ((1.0, 1.2), (0.75, 0.9), (0.5, 0.5), (0.0, 0.0)):
+        cands = [s for s, q in outside
+                 if all(abs(s - v) >= corner for v in cum)
+                 and all(math.dist(q, b) >= clear * factor for b in badges)
+                 and not (factor and any(_in_box(q, b) for b in labels))]
+        if cands:
+            break
     else:
-        n = max(2, min(8, int(total / 4)))
-        pos = [(k + 0.5) * total / n for k in range(n)]
-    if badge_s is None:
-        return pos
-    bx, by, _ = _at(path, cum, badge_s)
-    out = []
-    for s in pos:
-        x, y, _a = _at(path, cum, s)
-        if math.dist((x, y), (bx, by)) < 1.0:
-            cands = [min(max(s + dlt, 1.0 if total > 2 else 0.0), total - 1.0 if total > 2 else total)
-                     for dlt in (1.2, -1.2)]
-            s = max(cands, key=lambda c: math.dist(_at(path, cum, c)[:2], (bx, by)))
-        out.append(s)
-    return out
+        return []
+    out: list[float] = []
+    for k in range(n):
+        target = outside[min(len(outside) - 1, int((k + 0.5) * len(outside) / n))][0]
+        s = min(cands, key=lambda c: abs(c - target))
+        if all(abs(s - o) >= 1.5 for o in out):
+            out.append(s)
+    return sorted(out)
 
 
 def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicles: set[VehicleType] | None,
                  row: int | None = None, col: int | None = None, legend: bool = True,
                  scale: tuple[float, float] | None = None, layout: Layout | None = None,
                  paths: dict[int, list[_Pt]] | None = None, labels: dict[str, dict] | None = None,
-                 seen: set[VehicleType] | None = None) -> int:
+                 seen: set[VehicleType] | None = None, ppm: float | None = None) -> int:
     """Rota izleri (rota başına 1 çizgi + 1 ok izi), hareket rozetleri (annotation) ve kalınlık lejantı."""
     sp = _sp(row, col)
     moves = _cell_moves(metrics)
@@ -382,13 +513,22 @@ def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicle
     seen = seen if seen is not None else set()
     badge_ids = {id(r) for _, r in sorted(
         shown, key=lambda nr: -(moves.get((nr[1].from_id, nr[1].to_id), 0.0) * nr[1].distance_m))[:MAX_BADGES]}
-    blocked: list[_Box] = []
-    if layout is not None:
-        for s in layout.workstations:
-            fp = s.footprint()
-            blocked.append((fp.x - 0.3, fp.y - 0.3, fp.x2 + 0.3, fp.y2 + 0.3))
-    blocked += [v["box"] for v in (labels or {}).values()]
+    ppm = ppm or (_ref_ppm(layout) if layout is not None else 8.0)
+    sep = 20 / ppm       # rozet/ok merkezleri arası en az ~20 px (referans ölçekte)
+    stations = [(f.x, f.y, f.x2, f.y2) for s in (layout.workstations if layout is not None else [])
+                for f in [s.footprint()]]
+    label_boxes = [v["box"] for v in (labels or {}).values()]
+    pad = 8 / ppm
+    blocked = [(b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad) for b in stations + label_boxes]
+    # önce tüm rozetler yerleşir, sonra oklar hepsinden kaçar
     placed: list[_Pt] = []
+    badge_at: dict[int, _Pt] = {}
+    for i, (_, r) in enumerate(shown):
+        cum = _cum(paths[i])
+        if id(r) in badge_ids and cum[-1] > 0:
+            x, y, _a = _at(paths[i], cum, _pick_badge(paths[i], cum, placed, blocked, sep))
+            badge_at[i] = (x, y)
+            placed.append((x, y))
     for i, (no, r) in enumerate(shown):
         f = moves.get((r.from_id, r.to_id), 0.0)
         color = VEHICLE_COLOR[r.vehicle]
@@ -407,21 +547,18 @@ def _draw_routes(fig: go.Figure, routes: RouteSet, metrics: FlowMetrics, vehicle
             showlegend=bool(first and legend), hoverinfo="text", text=hover), **sp)
         cum = _cum(path)
         total = cum[-1]
-        badge_s = None
-        if id(r) in badge_ids and total > 0:
-            badge_s = _pick_badge(path, cum, placed, blocked)
-            bx, by, _ = _at(path, cum, badge_s)
-            placed.append((bx, by))
+        if i in badge_at:
+            bx, by = badge_at[i]
             fig.add_annotation(
                 x=bx, y=by, text=f"<b>{no}</b>", showarrow=False, bgcolor="white", bordercolor=color,
                 borderwidth=2, borderpad=1, font={"size": 11, "color": color}, name=f"move:{no}",
                 hovertext=f"{no} · {r.from_id}→{r.to_id} · {f:g}/sa · {r.distance_m:.0f} m", **sp)
         if total > 1e-9:
-            sel = _arrow_positions(total, badge_s, path, cum)
+            sel = _arrow_positions(path, cum, stations, placed, label_boxes, sep)
             pts = [_at(path, cum, s) for s in sel]
             fig.add_trace(go.Scatter(
                 x=[p[0] for p in pts], y=[p[1] for p in pts], mode="markers",
-                marker={"symbol": "arrow", "size": min(17.0, max(11.0, 8 + 0.8 * w)), "color": color,
+                marker={"symbol": "arrow", "size": min(15.0, max(10.0, 7 + 0.8 * w)), "color": color,
                         "angleref": "up", "angle": [p[2] for p in pts], "line": {"color": "white", "width": 1}},
                 hoverinfo="skip", showlegend=False), **sp)
     if legend:
@@ -438,7 +575,7 @@ def _move_table(shown: list[tuple[int, Route]], moves: dict[tuple[str, str], flo
     lines = []
     for no, r in shown[:MAX_TABLE_ROWS]:
         f = moves.get((r.from_id, r.to_id), 0.0)
-        lines.append(f"{no} · {r.from_id}→{r.to_id} · {VEHICLE_LABEL[r.vehicle]} · {f:g}/sa · "
+        lines.append(f"{no} · {_short(r.from_id, 8)}→{_short(r.to_id, 8)} · {VEHICLE_LABEL[r.vehicle]} · {f:g}/sa · "
                      f"{r.distance_m:.0f} m · {f * r.distance_m:.0f} m/sa")
     if len(shown) > MAX_TABLE_ROWS:
         lines.append(f"+{len(shown) - MAX_TABLE_ROWS} hareket daha (hover)")
@@ -448,11 +585,19 @@ def _move_table(shown: list[tuple[int, Route]], moves: dict[tuple[str, str], flo
 def _draw_panel(fig: go.Figure, layout: Layout, routes: RouteSet, metrics: FlowMetrics,
                 vehicles: set[VehicleType] | None, row: int | None = None, col: int | None = None,
                 legend: bool = True, scale: tuple[float, float] | None = None,
-                seen: set[VehicleType] | None = None) -> int:
+                seen: set[VehicleType] | None = None, ppm: float | None = None) -> int:
     shown = _shown(routes, vehicles)
     paths = _offset_paths([r for _, r in shown], layout)
-    labels = _draw_base(fig, layout, row, col, paths=list(paths.values()))
-    return _draw_routes(fig, routes, metrics, vehicles, row, col, legend, scale, layout, paths, labels, seen)
+    labels = _draw_base(fig, layout, row, col, paths=list(paths.values()), ppm=ppm)
+    return _draw_routes(fig, routes, metrics, vehicles, row, col, legend, scale, layout, paths, labels, seen, ppm)
+
+
+def _legend(mode: str = "network") -> dict:
+    title = "Renk = araç · Kalınlık = hareket/sa<br>Ok = yön · No = hareket sırası"
+    if mode != "network":
+        title += "<br>Kesikli = yaklaşık (koridor yolu değil)"
+    return {"orientation": "h", "yref": "container", "y": 0, "yanchor": "bottom", "x": 0, "xref": "container",
+            "xanchor": "left", "font": {"size": 11}, "title": {"text": title, "side": "top", "font": {"size": 11}}}
 
 
 # --------------------------------------------------------------------------- public API
@@ -463,21 +608,25 @@ def spaghetti_figure(layout: Layout, routes: RouteSet, metrics: FlowMetrics,
     _draw_panel(fig, layout, routes, metrics, vehicles)
     _style_axes(fig, layout)
     shown = _shown(routes, vehicles)
-    legend_title = "Renk = araç · Kalınlık = hareket/sa · Ok = yön · No = hareket sırası"
-    if routes.mode != "network":
-        legend_title += " · Kesikli = yaklaşık (koridor yolu değil)"
-    mode_note = "" if routes.mode == "network" else f" — {routes.mode} (gerçek koridor yolu DEĞİL)"
-    bottom = 60
+    lines = [f"Spaghetti Chart — D_total {metrics.total_distance_m_per_hour:.0f} m/sa",
+             f"<sup>{_short(layout.name, 48)}</sup>"]
+    if title:
+        lines = [_wrap(title, 36)]
+    elif routes.mode != "network":
+        lines.append(f"<sup>{routes.mode}: gerçek koridor yolu DEĞİL</sup>")
+    title_cfg, top = _title(lines)
+    table_px = 0
     if shown:
         text, nlines = _move_table(shown, _cell_moves(metrics))
-        fig.add_annotation(text=text, xref="paper", yref="paper", x=0, y=-0.12, xanchor="left", yanchor="top",
-                           align="left", showarrow=False, font={"size": 11}, name="move_table")
-        bottom = 60 + 16 * nlines
-    fig.update_layout(
-        title=title or f"Spaghetti Chart — {layout.name} — D_total {metrics.total_distance_m_per_hour:.0f} m/sa{mode_note}",
-        legend={"orientation": "h", "yref": "container", "y": 0, "yanchor": "bottom", "x": 0, "xanchor": "left",
-                "title": {"text": legend_title, "side": "top"}},
-        plot_bgcolor="white", margin={"l": 50, "r": 20, "t": 60, "b": bottom + 50})
+        # x ekseninin (daralmış olsa da) altına piksel kaydırmasıyla bağlı
+        fig.add_annotation(text=text, xref="paper", yref="y domain", x=0, y=0, xshift=-40, yshift=-42,
+                           xanchor="left", yanchor="top", align="left", showarrow=False,
+                           font={"size": 10}, name="move_table")
+        table_px = 14 * nlines
+    bottom = 42 + table_px + 86       # eksen başlığı + tablo + (dar ekranda alt alta) lejant
+    fig.update_layout(title=title_cfg, legend=_legend(routes.mode), plot_bgcolor="white",
+                      height=top + _plot_height(layout) + bottom,
+                      margin={"l": 50, "r": 12, "t": top, "b": bottom})
     return fig
 
 
@@ -506,13 +655,15 @@ def heatmap_figure(layout: Layout, routes: RouteSet, metrics: FlowMetrics) -> go
     fig = go.Figure()
     fig.add_trace(go.Heatmap(
         z=zz, x=[(i + 0.5) * g for i in range(nx_)], y=[(j + 0.5) * g for j in range(ny_)],
-        colorscale="YlOrRd", colorbar={"title": "hareket/sa"}, hoverongaps=False,
+        colorscale="YlOrRd", colorbar={"title": "hareket/sa", "thickness": 10, "len": 0.85, "xpad": 4}, hoverongaps=False,
         hovertemplate="x=%{x:.1f} m, y=%{y:.1f} m<br>%{z:g} hareket/sa<extra></extra>"))
     real = [[(p.x, p.y) for p in r.points] for r in routes.routes if r.reachable and len(r.points) >= 2]
-    _draw_base(fig, layout, paths=real)
+    _draw_base(fig, layout, paths=real, ppm=_ref_ppm(layout, _REF_PANEL_PX))   # renk çubuğu yer kaplar
     _style_axes(fig, layout)
-    fig.update_layout(title=f"Akış yoğunluğu ısı haritası — {layout.name} ({routes.mode})",
-                      plot_bgcolor="white", showlegend=False, margin={"l": 50, "r": 20, "t": 60, "b": 50})
+    title_cfg, top = _title(["Akış yoğunluğu ısı haritası",
+                             f"<sup>{_short(layout.name, 40)} ({routes.mode})</sup>"])
+    fig.update_layout(title=title_cfg, plot_bgcolor="white", showlegend=False,
+                      margin={"l": 50, "r": 12, "t": top, "b": 50})
     return fig
 
 
@@ -521,20 +672,29 @@ def before_after_figure(before: tuple[Layout, RouteSet, FlowMetrics], after: tup
     a_l, a_r, a_m = after
     d0, d1 = b_m.total_distance_m_per_hour, a_m.total_distance_m_per_hour
     delta = f"{(d1 - d0) / d0 * 100:+.1f}%" if d0 > 0 else "n/a"
-    fig = make_subplots(rows=1, cols=2, subplot_titles=(
-        f"Önce — {b_l.name}: {d0:.0f} m/sa", f"Sonra — {a_l.name}: {d1:.0f} m/sa ({delta})"))
+    heads = [("Önce", d0, "", b_l.name), ("Sonra", d1, f" ({delta})", a_l.name)]
+    fig = make_subplots(rows=1, cols=2, horizontal_spacing=0.08,
+                        subplot_titles=[f"{h} · {d:.0f} m/sa" for h, d, _, _ in heads])
     ranges = [rg for rg in (_freq_range(_shown(rs, None), _cell_moves(mt)) for rs, mt in ((b_r, b_m), (a_r, a_m)))
               if rg is not None]
     scale = (min(rg[0] for rg in ranges), max(rg[1] for rg in ranges)) if ranges else None
     seen: set[VehicleType] = set()
+    for col, (head, dist, change, name) in enumerate(heads, start=1):
+        suffix = "" if col == 1 else "2"
+        # panel başlığı: kısa satırlar, daralan eksen alanının üstünde kalır
+        fig.layout.annotations[col - 1].update(
+            text=f"<b>{head}</b>{change}<br>{dist:.0f} m/sa<br><sup>{_layout_label(name, 20)}</sup>",
+            hovertext=name, xref=f"x{suffix} domain", yref=f"y{suffix} domain", x=0.5, y=1, yshift=4,
+            yanchor="bottom", font={"size": 12}, name=f"panel:{col}")
     for col, (lay, rs, mt) in enumerate(((b_l, b_r, b_m), (a_l, a_r, a_m)), start=1):
-        _draw_panel(fig, lay, rs, mt, None, 1, col, legend=(col == 1), scale=scale, seen=seen)
+        _draw_panel(fig, lay, rs, mt, None, 1, col, legend=(col == 1), scale=scale, seen=seen,
+                    ppm=_ref_ppm(lay, _REF_PANEL_PX))
         _style_axes(fig, lay, 1, col)
-    fig.update_layout(
-        title="Önce / Sonra — taşıma mesafesi karşılaştırması", plot_bgcolor="white",
-        legend={"orientation": "h", "yref": "container", "y": 0, "yanchor": "bottom", "x": 0, "xanchor": "left",
-                "title": {"text": "Renk = araç · Kalınlık = hareket/sa · Ok = yön · No = hareket sırası", "side": "top"}},
-        margin={"l": 50, "r": 20, "t": 80, "b": 110})
+    fig.update_yaxes(title_text=None, row=1, col=2)
+    title_cfg, top = _title(["Önce / Sonra — taşıma mesafesi", "karşılaştırması"])
+    top += 56
+    fig.update_layout(title=title_cfg, plot_bgcolor="white", legend=_legend(), height=top + 280 + 145,
+                      margin={"l": 50, "r": 10, "t": top, "b": 145})
     return fig
 
 
@@ -548,7 +708,8 @@ def layout_figure(layout: Layout, issues: list[ValidationIssue] | None = None) -
     _draw_base(fig, layout, bad_ids=bad)
     _style_axes(fig, layout)
     n = len(issues)
-    fig.update_layout(
-        title=f"Layout — {layout.name}" + (f" — {n} sorun (kırmızı)" if n else " — sorun yok"),
-        plot_bgcolor="white", showlegend=False, margin={"l": 50, "r": 20, "t": 60, "b": 50})
+    title_cfg, top = _title(["Layout" + (f" — {n} sorun (kırmızı)" if n else " — sorun yok"),
+                             f"<sup>{_short(layout.name, 48)}</sup>"])
+    fig.update_layout(title=title_cfg, plot_bgcolor="white", showlegend=False,
+                      height=top + _plot_height(layout) + 50, margin={"l": 50, "r": 12, "t": top, "b": 50})
     return fig

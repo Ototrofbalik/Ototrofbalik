@@ -232,3 +232,81 @@ def test_one_way_corridor(demo):
                        key=lambda ab: chart_mod._pt_seg_dist((x, y), (ab[0].x, ab[0].y), (ab[1].x, ab[1].y)))
             exp = math.degrees(math.atan2(best[1].x - best[0].x, best[1].y - best[0].y))
             assert abs((ang - exp + 180) % 360 - 180) < 1e-6
+
+
+# --------------------------------------------------------------------------- dar genişlik / görsel regresyonlar
+def _arrows(fig):
+    return [t for t in fig.data if t.marker is not None and t.marker.symbol == "arrow"]
+
+
+def _crowded(demo):
+    """İstasyonları birbirine yakın bir yerleşim (geçerlilik aranmıyor; yalnız görsel yerleşim sınanır)."""
+    p = demo[0]
+    lay = p.layout
+    for sid, x, y in (("raw", 3, 13), ("cut", 9, 13), ("drill", 15, 13), ("asm", 3, 4), ("qc", 9, 4), ("pack", 15, 4)):
+        lay = move_workstation(lay, sid, x, y)
+    edges = derive_flow_edges(p)
+    rs = compute_routes(lay, edges)
+    return lay, rs, compute_flow_metrics(lay, edges, rs, p)
+
+
+@pytest.mark.parametrize("crowded", [False, True])
+def test_arrows_outside_station_footprints(demo, crowded):
+    lay, rs, m = _crowded(demo) if crowded else (demo[0].layout, demo[1], demo[2])
+    traces = _arrows(spaghetti_figure(lay, rs, m))
+    assert len(traces) == len([r for r in rs.routes if r.reachable])
+    for t in traces:
+        for x, y in zip(t.x, t.y, strict=True):
+            for s in lay.workstations:
+                f = s.footprint()
+                assert not (f.x <= x <= f.x2 and f.y <= y <= f.y2), (s.id, x, y)
+
+
+def test_arrows_clear_of_badges(demo):
+    p, rs, m = demo
+    fig = spaghetti_figure(p.layout, rs, m)
+    badges = [(a.x, a.y) for a in _anns(fig, "move:")]
+    assert all(math.dist((x, y), b) >= 1.2 for t in _arrows(fig) for x, y in zip(t.x, t.y, strict=True)
+               for b in badges)
+
+
+def test_no_jog_between_shared_and_single_segments(demo):
+    """Uç parçalar dışında polyline'da şerit genişliğinden küçük dik 'basamak' segmenti olmamalı."""
+    p, rs, _ = demo
+    for path in _offset_paths(list(rs.routes), p.layout).values():
+        for a, b, c, d in zip(path, path[1:], path[2:], path[3:], strict=False):
+            u = (b[0] - a[0], b[1] - a[1])
+            v = (d[0] - c[0], d[1] - c[1])
+            same_way = abs(u[0] * v[1] - u[1] * v[0]) < 1e-9 and u[0] * v[0] + u[1] * v[1] > 0
+            assert not (same_way and 1e-6 < math.dist(b, c) < 1.0), (a, b, c, d)
+
+
+def test_long_names_bounded_in_titles(demo):
+    p, rs, m = demo
+    long = p.layout.model_copy(update={"name": "Çok uzun bir yerleşim adı " * 6 + "— Yerel arama sonucu uzun"})
+    fig = before_after_figure((long, rs, m), (long, rs, m))
+    heads = _anns(fig, "panel:")
+    assert [a.name for a in heads] == ["panel:1", "panel:2"]
+    for a, word in zip(heads, ("Önce", "Sonra"), strict=True):
+        assert word in a.text and "1540 m/sa" in a.text and a.hovertext == long.name
+        assert max(len(line) for line in a.text.replace("<sup>", "").replace("</sup>", "").split("<br>")) <= 24
+    for f in (spaghetti_figure(long, rs, m), layout_figure(long), heatmap_figure(long, rs, m)):
+        assert max(len(line) for line in f.layout.title.text.split("<br>")) <= 60
+
+
+def test_axes_locked_to_facility_without_grid(demo):
+    p, rs, m = demo
+    for fig in (spaghetti_figure(p.layout, rs, m), layout_figure(p.layout)):
+        assert fig.layout.yaxis.constrain == "domain" and fig.layout.xaxis.constrain == "domain"
+        assert fig.layout.yaxis.scaleanchor == "x" and tuple(fig.layout.yaxis.range) == (-1, p.layout.facility.height + 1)
+        assert fig.layout.yaxis.showgrid is False and fig.layout.xaxis.showgrid is False
+    table = _anns(spaghetti_figure(p.layout, rs, m), "move_table")[0]
+    assert table.yref == "y domain" and table.yshift < 0
+
+
+def test_crowded_station_labels_do_not_overlap(demo):
+    lay = _crowded(demo)[0]
+    boxes = list(chart_mod._label_boxes(lay, []).values())
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert chart_mod._overlap(a["box"], b["box"]) < 1e-9, (a["text"], b["text"])
