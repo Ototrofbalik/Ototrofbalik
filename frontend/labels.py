@@ -105,7 +105,8 @@ def event_rows(events: list[EventRecord], layout: Layout) -> list[dict[str, Any]
     return [{"Zaman (s)": round(e.t, 1), "Olay": EVENT.get(e.type.value, e.type.value), "Parti": e.entity_id,
              "Ürün": e.product_id, "İstasyon": st_name(e.station_id), "Nereden": st_name(e.from_id),
              "Nereye": st_name(e.to_id), "Araç": vehicle_label(e.vehicle) if e.vehicle else "",
-             "Kaynak": e.resource_id or "", "Mesafe (m)": e.distance_m, "Kuyruk": e.queue_len} for e in events]
+             "Kaynak": e.resource_id or "", "Mesafe (m)": "" if e.distance_m is None else f"{e.distance_m:g}",
+             "Kuyruk": "" if e.queue_len is None else str(e.queue_len)} for e in events]
 
 
 def bottleneck_findings(bn: dict, layout: Layout) -> list[str]:

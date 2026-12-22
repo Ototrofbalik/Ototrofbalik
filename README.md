@@ -46,11 +46,16 @@ Gerçek bağlantıyı bir kez sınamak için: `RUN_GEMINI_LIVE=1 pytest tests/ma
 
 ## Testler
 ```bash
-pytest tests            # tam paket ~5 dk (optimizasyon testleri yavaştır)
-pytest tests --deselect tests/test_optimization.py   # hızlı
 ruff check .
+pytest tests            # tamamı; optimizasyon ve arayüz testleri yüzünden uzun sürer (~30 dk)
 ```
-Gemini testleri gerçek API kullanmaz (`tests/fakes/FakeGeminiClient`).
+4 çekirdekli makinede parçaları ayrı terminallerde aynı anda çalıştırmak süreyi yaklaşık üçte bire indirir:
+```bash
+pytest tests/qa/test_security.py tests/test_heatmap_integration.py
+pytest tests/qa/test_frontend_buttons.py tests/test_frontend_smoke.py tests/qa/test_report_consistency.py
+pytest tests/test_optimization.py tests/test_end_to_end.py tests/test_agent_tools.py tests/manual
+```
+Kalan dosyalar dördüncü parçadır. Gemini testleri gerçek API kullanmaz (`tests/fakes/`).
 
 ## Mimari
 Bkz. `ARCHITECTURE.md`, `docs/architecture.md`, `docs/data_model.md`, `docs/simulation_methodology.md`.

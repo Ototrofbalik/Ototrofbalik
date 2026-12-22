@@ -16,6 +16,7 @@ from backend.config import get_settings
 from backend.layout import editing
 from backend.layout.validation import validate_layout
 from backend.reporting import builder
+from backend.reporting.labels import tr_text
 from backend.routing.engine import compute_routes, derive_flow_edges
 from backend.schemas import (
     OptimizationConfig,
@@ -456,7 +457,7 @@ def optimization(ctx: Ctx) -> None:
     } for a in o.alternatives], hide_index=True)
     if o.rationale:
         with st.expander("Teknik gerekçe (optimizasyon motorunun açıklaması)"):
-            st.write(o.rationale)
+            st.write(tr_text(o.rationale))
     if not o.alternatives:
         return
     by_id = {a.id: a for a in o.alternatives}

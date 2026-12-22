@@ -413,7 +413,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
             p11.append("Tasarruf yalnız taşıma mesafesi x birim maliyetten hesaplanır."
                        + (" Birim maliyetler VARSAYIMSALDIR." if project.cost.assumed else ""))
             p11.append(f"ROI {NOT_COMPUTED}: yatırım/yeniden yerleşim maliyeti verisi şemada tanımlı değil.")
-        sections.append(_section(11, "improvement_kpis", paragraphs=p11, tables=t11, figures=["kpi_deltas"]))
+        sections.append(_section(11, "improvement_kpis", paragraphs=p11, tables=t11))   # KPI değişim grafiği 10. bölümde
 
     # 12 --------------------------------------------------------------- AI
     if ai_text:

@@ -10,7 +10,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 # Genişlik küçük tutulur: A4/HTML'e ölçeklenince figür yazıları okunur kalır (yükseklik None: figür belirler).
-FIG_SIZES = {"before_after": (1000, None), "layout_current": (800, None), "layout_proposed": (800, None),
+FIG_SIZES = {"before_after": (700, None), "layout_current": (800, None), "layout_proposed": (800, None),
              "spaghetti_current": (800, None), "heatmap_current": (800, None), "kpi_deltas": (900, None), "heatmap_util": (900, None),
              "heatmap_queue": (900, None), "heatmap_from_to": (900, None), "heatmap_compare": (900, None)}
 DEFAULT_FIG_SIZE = (1000, 650)
@@ -97,11 +97,15 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
+        BaseDocTemplate,
         CondPageBreak,
+        Frame,
         Image,
         KeepTogether,
+        NextPageTemplate,
+        PageBreak,
+        PageTemplate,
         Paragraph,
-        SimpleDocTemplate,
         Spacer,
         Table,
         TableStyle,
@@ -121,8 +125,13 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
     page = landscape(A4)
     avail_w = page[0] - 30 * mm
     path = out_dir / _out_name(ctx, "pdf")
-    doc = SimpleDocTemplate(str(path), pagesize=page, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm,
-                            bottomMargin=15 * mm, title=ctx["title"], author="FactoryFlow AI")
+    m = 15 * mm
+    doc = BaseDocTemplate(str(path), pagesize=page, title=ctx["title"], author="FactoryFlow AI")
+    # Uzun (dikey) figürler yatay sayfada okunamayacak kadar küçülür; onlar için dikey sayfa şablonu var.
+    doc.addPageTemplates([PageTemplate(id=name, pagesize=size, frames=[
+        Frame(m, m, size[0] - 2 * m, size[1] - 2 * m, id=name)]) for name, size in (("yatay", page), ("dikey", A4))])
+    orientation = "yatay"
+    tall_blocks: set[int] = set()
     story: list[Any] = [Paragraph(escape(ctx["title"]), h1),
                         Paragraph(escape(f"Oluşturulma (UTC): {ctx['generated_at']} · Proje: {ctx['project_id']}"), body)]
     if ctx["data_label"]:
@@ -149,16 +158,26 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
         for key in s["figures"]:
             png = figure_png(ctx, key)
             w, h = PILImage.open(io.BytesIO(png)).size
-            width = min(avail_w, 230 * mm)
+            tall = h > w
+            width = (A4[0] - 31 * mm - 12) if tall else min(avail_w, 230 * mm)
             img_h = width * h / w
-            max_h = page[1] - 45 * mm
+            max_h = (A4 if tall else page)[1] - 45 * mm
             if img_h > max_h:
                 width, img_h = width * max_h / img_h, max_h
             blocks.append([KeepTogether([Image(io.BytesIO(png), width=width, height=img_h),
                                          Paragraph(escape(ctx["_figures"][key]["caption"]), cap)])])
+            if tall:
+                tall_blocks.add(id(blocks[-1]))
         # Başlık sayfa sonunda, kısa tablo da iki sayfaya bölünmüş kalmasın: sığmıyorsa yeni sayfaya geçilir.
         for i, block in enumerate(blocks or [[]]):
             group = head + block if i == 0 else block
+            wanted = "dikey" if id(block) in tall_blocks else "yatay"
+            if wanted != orientation:
+                story += [NextPageTemplate(wanted), PageBreak()]
+                orientation = wanted
+            if wanted == "dikey":
+                story += group
+                continue
             if not block:
                 need = height(group)
             elif isinstance(block[-1], KeepTogether):
