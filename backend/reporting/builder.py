@@ -14,6 +14,7 @@ from typing import Any
 
 import plotly.graph_objects as go
 
+from backend import theme
 from backend.analytics.bottleneck import _FLOW_META, _KPI_META, analyze_bottlenecks, compare_results
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import (
@@ -51,6 +52,7 @@ from backend.spaghetti.chart import (
     heatmap_figure,
     layout_figure,
     spaghetti_figure,
+    style_figure,
 )
 
 NOT_COMPUTED = "hesaplanamadı"
@@ -84,29 +86,36 @@ def _section(no: int, sid: str, *, paragraphs: list[str] | None = None, bullets:
 
 def _fig_utilization(sim: SimResult) -> go.Figure:
     fig = go.Figure(go.Bar(x=[s.station_id for s in sim.stations], y=[s.utilization * 100 for s in sim.stations],
-                           marker_color="#2b6cb0"))
-    fig.update_layout(title="İstasyon kullanım oranı (%)", yaxis_title="%", plot_bgcolor="white",
+                           marker_color=theme.BLUE))
+    fig.update_layout(title={"text": "İstasyon kullanım oranı (%)", "x": 0.01}, yaxis_title="%",
                       margin={"l": 50, "r": 20, "t": 50, "b": 40})
+    style_figure(fig)
+    fig.update_xaxes(showgrid=False)
     return fig
 
 
 def _fig_time_breakdown(bn: dict) -> go.Figure:
     tb = bn["time_breakdown_s"]
-    fig = go.Figure(go.Bar(x=[breakdown_label(n) for n in tb], y=list(tb.values()), marker_color="#dd6b20"))
-    fig.update_layout(title="Ürün başına ortalama süre ayrışımı (s)", yaxis_title="s", plot_bgcolor="white",
+    fig = go.Figure(go.Bar(x=[breakdown_label(n) for n in tb], y=list(tb.values()), marker_color=theme.BLUE))
+    fig.update_layout(title={"text": "Ürün başına ortalama süre ayrışımı (s)", "x": 0.01}, yaxis_title="s",
                       margin={"l": 50, "r": 20, "t": 50, "b": 40})
+    style_figure(fig)
+    fig.update_xaxes(showgrid=False)
     return fig
 
 
 def _fig_deltas(cmp: ScenarioComparison) -> go.Figure:
     ds = [d for d in cmp.deltas if d.delta_pct is not None]
-    colors = ["#2f855a" if d.better else ("#c53030" if d.better is False else "#718096") for d in ds]
+    colors = [theme.KPI_BETTER if d.better else (theme.KPI_WORSE if d.better is False else theme.KPI_NEUTRAL)
+              for d in ds]
     fig = go.Figure(go.Bar(y=[kpi_label(d.name) for d in ds], x=[d.delta_pct for d in ds], orientation="h", marker_color=colors))
-    fig.update_layout(title={"text": "KPI değişimi (%)<br><span style='font-size:12px'>yeşil = iyileşme, "
+    fig.update_layout(title={"text": "KPI değişimi (%)<br><span style='font-size:12px'>mavi = iyileşme, "
                                      "kırmızı = kötüleşme, gri = yön belirsiz</span>", "x": 0.01},
-                      xaxis_title="%", plot_bgcolor="white", height=max(320, 26 * len(ds) + 130),
+                      xaxis_title="%", height=max(320, 26 * len(ds) + 130),
                       margin={"l": 240, "r": 20, "t": 70, "b": 40})
-    fig.update_yaxes(automargin=True)
+    style_figure(fig)
+    fig.update_xaxes(showgrid=True)
+    fig.update_yaxes(automargin=True, showgrid=False, tickfont={"color": theme.GRAPHITE})
     return fig
 
 

@@ -10,14 +10,12 @@ import textwrap
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from backend import theme
 from backend.analytics.heatmaps import FromToMatrix, TimeGrid
+from backend.spaghetti.chart import TITLE_SIZE, rgba, style_figure
 
-_UTIL_SCALE = "Blues"
-_QUEUE_SCALE = "Oranges"
-_FT_SCALE = "Purples"
-_WARM_FILL = "rgba(235,235,235,0.55)"
-_WARN = "#b71c1c"
-_FONT = {"family": "Arial, Helvetica, sans-serif", "size": 12, "color": "#212121"}
+_MIN_CONTRAST = 4.5     # WCAG AA, küçük yazı
+_WARN = theme.ALERT
 _METRIC_LABEL = {"utilization": "Kullanım oranı", "avg_queue": "Ortalama kuyruk", "max_queue": "En büyük kuyruk"}
 _FT_LABEL = {
     "moves": ("hareket/sa", "Hareket sıklığı (hareket/sa)"),
@@ -36,6 +34,77 @@ _ROW_PX = 32          # karşılaştırmada istasyon satırı yüksekliği
 _PANEL_GAP_PX = 44
 _COMPARE_TOP = 92
 _MODE_LABEL = {"network": "koridor ağı", "euclidean": "kuş uçuşu", "manhattan": "Manhattan"}
+
+
+# --------------------------------------------------------------------------- hücre yazısı kontrastı
+def _rgb(color: str) -> tuple[float, float, float]:
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return float(r), float(g), float(b)
+
+
+def _luminance(rgb: tuple[float, ...]) -> float:
+    """WCAG 2.x göreli parlaklık."""
+    lin = [c / 3294.6 if c <= 10.31 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast(a: float, b: float) -> float:
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def _scale_color(scale: list, t: float) -> tuple[float, ...]:
+    """Plotly gibi: duraklar arasında sRGB doğrusal ara değer."""
+    t = max(0.0, min(1.0, t))
+    for (p0, c0), (p1, c1) in zip(scale, scale[1:], strict=False):
+        if t <= p1 and p1 > p0:
+            u = (t - p0) / (p1 - p0)
+            return tuple(a + (b - a) * u for a, b in zip(_rgb(c0), _rgb(c1), strict=True))
+    return _rgb(scale[-1][1])
+
+
+def _readable_scale(scale: list) -> list:
+    """Ne beyaz ne CARBON yazının 4.5 kontrasta ulaştığı dar parlaklık bandını ölçekten sert geçişle atlar.
+
+    Tema renkleri durak olarak aynen kalır; yalnız bandın iki sınır rengi aynı konuma eklenir."""
+    light = _MIN_CONTRAST * (_luminance(_rgb(theme.CARBON)) + 0.05) - 0.05 + 0.003    # CARBON yazı için alt sınır
+    dark = 1.05 / _MIN_CONTRAST - 0.05 - 0.003                                        # beyaz yazı için üst sınır
+
+    def crossing(p0: float, p1: float, target: float) -> tuple[float, str]:
+        lo, hi = p0, p1
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if _luminance(_scale_color(scale, mid)) > target else (lo, mid)
+        return lo, "#" + "".join(f"{round(c):02X}" for c in _scale_color(scale, lo))
+
+    out = [list(scale[0])]
+    for (p0, c0), (p1, c1) in zip(scale, scale[1:], strict=False):
+        if _luminance(_rgb(c0)) >= light and _luminance(_rgb(c1)) <= dark:
+            a, ca = crossing(p0, p1, light)
+            b, cb = crossing(p0, p1, dark)
+            mid = (a + b) / 2
+            out += [[mid, ca], [mid, cb]]
+        out.append([p1, c1])
+    return out
+
+
+_UTIL_SCALE = _readable_scale(theme.SEQ_BLUE)
+_QUEUE_SCALE = _readable_scale(theme.SEQ_GRAY)
+_FT_SCALE = _UTIL_SCALE
+
+
+def _text_color(scale: list, t: float) -> str:
+    """Hücre zemininde kontrastı yüksek olan yazı rengi (beyaz veya CARBON)."""
+    bg = _luminance(_scale_color(scale, t))
+    white, carbon = _contrast(1.0, bg), _contrast(_luminance(_rgb(theme.CARBON)), bg)
+    return theme.WHITE if white > carbon else theme.CARBON
+
+
+def _cell_html(scale: list, v: float | None, zmin: float, zmax: float, text: str) -> str:
+    """Hücre yazısı kendi renginde (Plotly izi başına tek textfont rengi verilebildiği için span ile)."""
+    if v is None or not text:
+        return ""
+    t = (v - zmin) / (zmax - zmin) if zmax > zmin else 0.0
+    return f"<span style='fill:{_text_color(scale, t)}'>{text}</span>"
 
 
 # --------------------------------------------------------------------------- yardımcılar
@@ -61,7 +130,7 @@ def _cell_font(n_bins: int) -> int:
 
 
 def _title(text: str) -> dict:
-    return {"text": text, "x": 0.01, "font": {"size": 15}}
+    return {"text": text, "x": 0.01, "font": {"size": TITLE_SIZE}}
 
 
 def _warning(*lines: str) -> str:
@@ -114,6 +183,7 @@ def _grid_trace(grid: TimeGrid, rows: list[tuple[str, str]], zmin: float, zmax: 
     labels = _bin_labels(grid.bin_edges_s)
     n_bins = len(labels)
     by_id = {sid: i for i, sid in enumerate(grid.station_ids)}
+    scale = _UTIL_SCALE if _is_util(grid) else _QUEUE_SCALE
     z, text, custom = [], [], []
     for sid, name in rows:
         i = by_id.get(sid)
@@ -122,18 +192,19 @@ def _grid_trace(grid: TimeGrid, rows: list[tuple[str, str]], zmin: float, zmax: 
         z.append(vals)
         text.append([_fmt_cell(grid, v) for v in vals])
         custom.append([[name, labels[j], _fmt_hover(grid, vals[j])] for j in range(n_bins)])
+        text[-1] = [_cell_html(scale, v, zmin, zmax, t) for v, t in zip(vals, text[-1], strict=True)]
     show_text = len(rows) * n_bins <= _MAX_CELL_TEXT_CELLS and n_bins <= _MAX_CELL_TEXT_BINS
     metric = _METRIC_LABEL.get(grid.metric, grid.metric)
     return go.Heatmap(
         z=z, x=list(range(n_bins)), y=list(range(len(rows))),
-        zmin=zmin, zmax=zmax, colorscale=_UTIL_SCALE if _is_util(grid) else _QUEUE_SCALE,
+        zmin=zmin, zmax=zmax, colorscale=scale,
         xgap=2, ygap=2, hoverongaps=False,
         text=text if show_text else None, texttemplate="%{text}" if show_text else None,
         textfont={"size": _cell_font(n_bins)}, customdata=custom,
         hovertemplate="<b>%{customdata[0]}</b><br>Aralık: %{customdata[1]}<br>"
                       f"{metric}: %{{customdata[2]}}<extra></extra>",
         showscale=showscale,
-        colorbar={"title": {"text": cbar_title, "side": "right"}, "thickness": 14, "len": 0.9,
+        colorbar={"title": {"text": cbar_title, "side": "right"}, "thickness": 14, "len": 0.9, "outlinewidth": 0,
                   **({"tickformat": ".0%"} if _is_util(grid) else {})},
     )
 
@@ -148,12 +219,11 @@ def _wrap_lines(lines: list[str]) -> list[str]:
 def _empty_figure(title: str, msg: str) -> go.Figure:
     fig = go.Figure()
     fig.add_annotation(text=msg, x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False,
-                       font={"size": 14, "color": "#616161"})
+                       font={"size": 14, "color": theme.PEWTER})
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
-    fig.update_layout(title=_title(title), plot_bgcolor="white", paper_bgcolor="white",
-                      font=_FONT, margin={"l": 40, "r": 40, "t": 70, "b": 40})
-    return fig
+    fig.update_layout(title=_title(title), margin={"l": 40, "r": 40, "t": 70, "b": 40})
+    return style_figure(fig)
 
 
 def _style_axes(fig: go.Figure, rows: list[tuple[str, str]], grid: TimeGrid, row: int | None) -> None:
@@ -177,10 +247,10 @@ def _shade_warmup(fig: go.Figure, grid: TimeGrid, n_rows: int, axis: int = 1) ->
     suffix = "" if axis == 1 else str(axis)
     for j in warm:
         fig.add_shape(type="rect", xref=f"x{suffix}", yref=f"y{suffix}", x0=j - 0.5, x1=j + 0.5, y0=-0.5,
-                      y1=n_rows - 0.5, fillcolor=_WARM_FILL,
-                      line={"color": "#9e9e9e", "width": 1, "dash": "dot"}, layer="above")
+                      y1=n_rows - 0.5, fillcolor=rgba(theme.WHITE, 0),   # dolgu yok: hücre yazısı kontrastı korunur
+                      line={"color": theme.PEWTER, "width": 2, "dash": "dot"}, layer="above")
     fig.add_annotation(xref=f"x{suffix}", yref=f"y{suffix} domain", x=(warm[0] + warm[-1]) / 2, y=1.0,
-                       yanchor="bottom", text="ısınma", showarrow=False, font={"size": 10, "color": "#616161"})
+                       yanchor="bottom", text="ısınma", showarrow=False, font={"size": 10, "color": theme.PEWTER})
     return True
 
 
@@ -200,14 +270,14 @@ def _footer(fig: go.Figure, lines: list[str], axis_px: int, top: int = 90) -> in
         # xshift: dipnot figürün sol kenarına yakın başlar; dar (600 px) genişlikte de sağdan kesilmez.
         fig.add_annotation(text="<br>".join(wrapped), xref="paper", yref="paper", x=0, y=0,
                            xshift=-(_MARGIN_L - 12), yshift=-(axis_px + 8), xanchor="left", yanchor="top",
-                           showarrow=False, align="left", font={"size": 10, "color": "#616161"})
+                           showarrow=False, align="left", font={"size": 10, "color": theme.PEWTER})
     return bottom
 
 
 def _footer_lines(grids: list[TimeGrid], warm: bool) -> list[str]:
     lines: list[str] = []
     if warm:
-        lines.append("Soluk noktalı sütunlar ısınma dilimidir (istatistiklere dahil edilmeyen dönem).")
+        lines.append("Noktalı çerçeveli sütunlar ısınma dilimidir (istatistiklere dahil edilmeyen dönem).")
     seen: set[str] = set()
     for g in grids:
         for n in g.notes:
@@ -236,7 +306,8 @@ def time_grid_figure(grid: TimeGrid, title: str = "", zmax: float | None = None)
     t = base_title
     if grid.truncated:
         t += _warning("UYARI: olay logu kesildi; son dilimler eksik olabilir.")
-    fig.update_layout(title=_title(t), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+    fig.update_layout(title=_title(t))
+    style_figure(fig)
     lines = _footer_lines([grid], warm)
     if grid.truncated:
         lines.append("Olay logu kesildiği için son dilimler eksik olabilir.")
@@ -282,7 +353,9 @@ def time_grid_compare_figure(before: TimeGrid, after: TimeGrid, labels: tuple[st
     if before.truncated or after.truncated:
         who = [lb for lb, g in zip(short, (before, after), strict=True) if g.truncated]
         title += _warning("UYARI: olay logu kesildi; son dilimler eksik olabilir.", f"({', '.join(who)})")
-    fig.update_layout(title=_title(title), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+    fig.update_layout(title=_title(title))
+    style_figure(fig)
+    fig.update_annotations(font={"size": 13, "color": theme.CARBON}, selector=lambda a: a.text in short)
     lines = [f"Her iki panel ortak renk ölçeğini kullanır ({zmin:g}–{zmax:g})."]
     lines += _footer_lines([before, after], warm)
     n_bins = len(after.bin_edges_s) - 1
@@ -332,16 +405,20 @@ def from_to_figure(m: FromToMatrix, value: str = "moves", title: str = "") -> go
                 trow.append(_ft_fmt(v))
         z.append(row)
         text.append(trow)
+    zmax = max([v for r in z for v in r if v is not None] or [1.0])
     custom = [[[names[i], names[j]] for j in range(n)] for i in range(n)]
+    text = [[_cell_html(_FT_SCALE, v, 0, zmax, t) for v, t in zip(zr, tr, strict=True)]
+            for zr, tr in zip(z, text, strict=True)]
     fig = go.Figure(go.Heatmap(
         z=z, x=list(range(n)), y=list(range(n)), colorscale=_FT_SCALE, xgap=2, ygap=2, hoverongaps=False,
-        zmin=0, zmax=max([v for r in z for v in r if v is not None] or [1.0]), text=text, texttemplate="%{text}", textfont={"size": 12 if n <= 10 else 9}, customdata=custom,
+        zmin=0, zmax=zmax, text=text, texttemplate="%{text}", textfont={"size": 12 if n <= 10 else 9},
+        customdata=custom,
         hovertemplate="Kaynak: <b>%{customdata[0]}</b><br>Hedef: <b>%{customdata[1]}</b><br>"
                       f"{label.split(' (')[0]}: %{{z:.2f}} {unit}<extra></extra>",
-        colorbar={"title": {"text": unit, "side": "right"}, "thickness": 14, "len": 0.9}))
+        colorbar={"title": {"text": unit, "side": "right"}, "thickness": 14, "len": 0.9, "outlinewidth": 0}))
     for i in range(n):  # köşegen soluk
         fig.add_shape(type="rect", x0=i - 0.5, x1=i + 0.5, y0=i - 0.5, y1=i + 0.5,
-                      fillcolor="rgba(224,224,224,0.85)", line={"color": "#bdbdbd", "width": 1}, layer="above")
+                      fillcolor=theme.ASH, line={"color": theme.SILVER, "width": 1}, layer="above")
     fig.update_xaxes(title_text="Hedef", tickmode="array", tickvals=list(range(n)), ticktext=names,
                      range=[-0.5, n - 0.5], tickangle=-35 if n > 6 else 0, title_standoff=18, automargin=True,
                      showgrid=False, zeroline=False)
@@ -351,7 +428,8 @@ def from_to_figure(m: FromToMatrix, value: str = "moves", title: str = "") -> go
     if m.mode != "network":
         t += _warning(f"UYARI: mesafe modu '{_MODE_LABEL.get(m.mode, m.mode)}';",
                       "değerler yaklaşık mesafedir (koridor ağı yolu değil).")
-    fig.update_layout(title=_title(t), plot_bgcolor="white", paper_bgcolor="white", font=_FONT)
+    fig.update_layout(title=_title(t))
+    style_figure(fig)
     lines = [f"Toplam taşıma yükü: {m.total_metres_per_hour:.1f} m/sa (mod: {_MODE_LABEL.get(m.mode, m.mode)}). "
              "Boş hücre = o yönde hareket yok; soluk köşegen = aynı istasyon."]
     lines += list(m.notes)

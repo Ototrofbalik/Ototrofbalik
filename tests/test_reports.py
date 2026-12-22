@@ -274,3 +274,14 @@ def test_bottleneck_findings_are_turkish(baseline):
     findings = " ".join(analyze_bottlenecks(baseline["sim"])["findings"])
     assert "Operatör havuzu doygun" in findings and "kuyrukta bekleme" in findings
     assert _raw_names(findings) == []
+
+
+def test_no_hardcoded_colors_outside_theme():
+    """Figür ve rapor modüllerinde renkler yalnız backend.theme'den gelir."""
+    root = Path(__file__).resolve().parents[1] / "backend"
+    files = [root / "spaghetti" / "chart.py", root / "analytics" / "heatmap_figures.py",
+             *(root / "reporting").rglob("*.py"), *(root / "reporting").rglob("*.j2")]
+    literal = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|rgba?\(\s*\d"
+                         r"|[\"'](?:white|black|red|green|blue|gray|grey|Blues|Oranges|Purples|YlOrRd)[\"']")
+    found = [(f.name, m.group()) for f in files for m in literal.finditer(f.read_text(encoding="utf-8"))]
+    assert not found, found
