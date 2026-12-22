@@ -90,9 +90,14 @@ def global_css() -> str:
   box-shadow: none; transition: {fade};}}
 [data-testid="stTextInputRootElement"]:focus-within, [data-testid="stNumberInputContainer"]:focus-within,
 [data-testid="stTextAreaRootElement"]:focus-within {{border-color: {t.BLUE};}}
-[data-baseweb="tag"] {{background: {t.CLOUD} !important; color: {t.CARBON} !important;}}
-[data-baseweb="tag"] span, [data-baseweb="tag"] svg {{color: {t.CARBON} !important; fill: {t.CARBON};}}
+[data-testid="stMultiSelect"] [data-tag] {{background: {t.CLOUD} !important; color: {t.CARBON} !important;}}
+[data-testid="stMultiSelect"] [data-tag] * {{color: {t.CARBON} !important; fill: {t.CARBON};}}
 input::placeholder, textarea::placeholder {{color: {t.FOG};}}
+
+[data-testid="stForm"] {{border: none; padding: 0;}}
+[data-testid="stMarkdownContainer"] strong {{font-weight: 500;}}
+[data-testid="stMarkdownContainer"] code {{color: {t.GRAPHITE}; background: {t.ASH};}}
+.st-key-assistant_close {{display: none;}}
 
 /* ---- sekme, açılır bölüm, uyarı, ölçüm, tablo ---- */
 [data-baseweb="tab"] p {{font-weight: 500;}}
@@ -116,6 +121,7 @@ input::placeholder, textarea::placeholder {{color: {t.FOG};}}
   [data-testid="stColumn"]:has(.st-key-assistant) {{position: fixed; top: auto; left: 0; right: 0; bottom: {CHAT_BAR_PX}px;
     z-index: 997; max-height: 50vh; width: 100%; padding: .5rem 1rem; background: {t.WHITE};
     border-top: 1px solid {t.SILVER};}}
+  .st-key-assistant_close {{display: block;}}
   [data-testid="stMain"]:has(.st-key-assistant) [data-testid="stMainBlockContainer"] {{
     padding-bottom: calc(50vh + {CHAT_SPACE_PX}px);}}
   [data-testid="stMainBlockContainer"] {{padding-left: 1rem; padding-right: 1rem;}}

@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from backend.analytics.kpi_labels import kpi_label
 from backend.pipeline import FacilityAnalysis, analyze_facility
 from backend.schemas import Project
 
@@ -54,10 +55,11 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
     if a.baseline_sim is not None:
         k = a.baseline_sim.kpis
         L.append(f"- Simülasyon (seed={a.baseline_sim.seed}, {a.baseline_sim.config.replications} replikasyon): "
-                 f"throughput {k.throughput_per_hour:.2f} ürün/saat, ortalama çevrim süresi "
+                 f"verim {k.throughput_per_hour:.2f} ürün/saat, ortalama çevrim süresi "
                  f"{k.avg_cycle_time_s:.1f} s, ortalama WIP {k.avg_wip:.2f}.")
         bn = a.bottlenecks.get("bottleneck_station_id") or a.baseline_sim.bottleneck_station_id
-        L.append(f"- Darboğaz istasyonu: {bn if bn else 'belirlenemedi'}.")
+        names = {w.id: w.name for w in project.layout.workstations}
+        L.append(f"- Darboğaz istasyonu: {f'{names.get(bn, bn)} ({bn})' if bn else 'belirlenemedi'}.")
         if a.baseline_sim.not_modelled:
             L.append("- Modellenmeyenler: " + ", ".join(a.baseline_sim.not_modelled) + ".")
     o = a.optimization
@@ -68,8 +70,8 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
                  + (f", en iyi: {o.best_alternative_id}" if o.best_alternative_id else ", uygulanabilir en iyi yok") + ".")
         best = next((x for x in o.alternatives if x.id == o.best_alternative_id), None)
         if best is not None:
-            L.append(f"  En iyi alternatifte taşıma mesafesi baseline'a göre %{best.distance_reduction_pct:.1f} "
-                     f"değişti ({best.flow.total_distance_m_per_hour:.1f} m/saat).")
+            L.append(f"  En iyi alternatifte taşıma mesafesi mevcut duruma göre %{abs(best.distance_reduction_pct):.1f} "
+                     f"{'azaldı' if best.distance_reduction_pct >= 0 else 'arttı'} ({best.flow.total_distance_m_per_hour:.1f} m/saat).")
         if o.target_met is not None:
             L.append(f"  Hedef azaltma {'sağlandı' if o.target_met else 'sağlanamadı'}.")
         L.extend(f"  Not: {n}" for n in o.infeasibility_notes[:3])
@@ -79,7 +81,7 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
             if d.name in ("throughput_per_hour", "avg_cycle_time_s", "flow.total_distance_m_per_hour"):
                 verdict = {True: "iyileşme", False: "kötüleşme", None: "belirsiz"}[d.better]
                 pct = f" (%{d.delta_pct:.1f})" if d.delta_pct is not None else ""
-                L.append(f"  {d.name}: {d.baseline:.2f} -> {d.scenario:.2f} {d.unit}{pct} — {verdict}")
+                L.append(f"  {kpi_label(d.name)}: {d.baseline:.2f} -> {d.scenario:.2f} {d.unit}{pct}, {verdict}")
         if c.savings:
             L.append("  Tasarruf (taşıma maliyeti, saat başına): " + ", ".join(f"{k}={v:.2f}" for k, v in c.savings.items()))
         L.extend(f"  Not: {n}" for n in c.notes[:3])
@@ -88,7 +90,9 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
 
 def _tail(a: FacilityAnalysis, notes: list[str] | None) -> list[str]:
     out = [f"Not: {n}" for n in (notes or [])]
-    if a.artifacts:
-        out.append("Üretilen dosyalar: " + ", ".join(a.artifacts))
-    out.append("Adımlar: " + "; ".join(f"{s.step}={'ok' if s.ok else 'hata'}" for s in a.steps))
+    failed = [st.step for st in a.steps if not st.ok]
+    if failed:   # başarısız adım gizlenmez; başarılı adımların iç adları kullanıcıya gösterilmez
+        out.append("Tamamlanamayan adımlar: " + ", ".join(failed))
+    if any(Path(x).name.startswith("report_") for x in a.artifacts):
+        out.append("Mühendislik raporu hazır: Reports sayfasından indirebilirsiniz.")
     return out

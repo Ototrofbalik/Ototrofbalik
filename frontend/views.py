@@ -35,7 +35,7 @@ from frontend.state import Ctx
 # Alt paneli varsayılan daraltılmış gösterilen sayfalar (KPI tekrarı olmasın; panel yine erişilebilir).
 COMPACT_BOTTOM = {"AI Engineer", "Reports", "Settings"}
 
-NO_PROJECT = "Aktif proje yok. Üst çubuktan veya Settings sayfasından 'Demo yükle' ile başlayın."
+NO_PROJECT = "Aktif proje yok. 'Demo yükle' ile örnek bir tesis açın."
 
 
 def _need_project(ctx: Ctx) -> bool:
@@ -49,7 +49,8 @@ def _need_project(ctx: Ctx) -> bool:
 
 
 def _chart(fig: go.Figure, key: str) -> None:
-    st.plotly_chart(fig, key=key, width="stretch")
+    # theme=None: Streamlit kendi Plotly temasını dayatıp başlıkları kalınlaştırmasın; stil backend.theme'den gelir
+    st.plotly_chart(fig, key=key, width="stretch", theme=None)
 
 
 def _space(px: int = 40) -> None:
@@ -74,7 +75,7 @@ def route_order(project) -> list[str]:
 
 def _need_sim(ctx: Ctx) -> bool:
     if ctx.sim is None:
-        st.info("Bu layout için kayıtlı simülasyon yok. Üst çubuktan 'Run Simulation' çalıştırın.")
+        st.info("Bu layout için kayıtlı simülasyon yok. 'Run Simulation' ile çalıştırın.")
         return False
     return True
 
@@ -133,8 +134,6 @@ def dashboard(ctx: Ctx) -> None:
     head = _HERO_CSS + _centered(p.name, "ff-title", "h1")
     if ok:
         head += _centered(sentence, "ff-line")
-    if p.data_label:
-        head += _centered(p.data_label, "ff-note")
     st.html(head)
     if not val.valid:
         errors = sum(i.severity.value == "error" for i in val.issues)

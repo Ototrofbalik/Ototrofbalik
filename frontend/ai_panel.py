@@ -105,9 +105,16 @@ def _answer(chat: list[tuple[str, str]], prompt: str, project_id: str) -> None:
         st.session_state["pending_changes"] = True
 
 
+def close_panel() -> None:
+    """Dar ekrandaki 'Kapat': üst satırdaki 'Asistan' anahtarıyla aynı oturum tercihini değiştirir."""
+    twin = st.session_state.get("page") == "Digital Twin"
+    st.session_state["_ai_open_twin" if twin else "_ai_open"] = False
+
+
 def render_panel(ctx: state.Ctx, prompt: str | None = None) -> None:
     pid = ctx.project.id if ctx.project else None
     st.subheader("AI Asistanı")
+    st.button("Kapat", key="assistant_close", type="tertiary", on_click=close_panel)
     status, detail = gemini_status_text()
     mod = load_orchestrator()
     st.caption(f"Gemini: **{status}** — {detail}")
