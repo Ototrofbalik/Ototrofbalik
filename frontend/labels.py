@@ -3,7 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from backend.analytics.bottleneck import _FLOW_META, _KPI_META  # birimlerin tek kaynağı
+from backend.analytics.bottleneck import (
+    _FLOW_META,
+    _KPI_META,  # birimlerin tek kaynağı
+    empty_travel_modelled,
+    empty_travel_share,
+)
 from backend.analytics.kpi_labels import kpi_label
 from backend.optimization.engine import ALGO_LABEL
 from backend.schemas import (
@@ -87,15 +92,14 @@ def station_rows(sim: SimResult, layout: Layout) -> list[dict[str, Any]]:
 
 
 def resource_rows(sim: SimResult) -> list[dict[str, Any]]:
-    show_empty = "boş seyir" not in sim.not_modelled  # modellenmediyse sütun yok; notta belirtilir
+    show_empty = empty_travel_modelled(sim)  # modellenmediyse sütun yok; notta belirtilir
     rows = []
     for r in sim.resources:
         row = {"Kaynak": vehicle_label(r.vehicle), "Doluluk (%)": round(r.utilization * 100, 1),
                "Yüklü mesafe (m)": round(r.distance_m, 1), "Meşgul süre (s)": round(r.busy_s, 1)}
         if show_empty:
             row["Boş seyir (m)"] = round(r.empty_travel_m, 1)
-            tot = r.distance_m + r.empty_travel_m
-            row["Boş seyir payı (%)"] = round(r.empty_travel_m / tot * 100, 1) if tot > 0 else 0.0
+            row["Boş seyir payı (%)"] = round(empty_travel_share(r.distance_m, r.empty_travel_m) * 100, 1)
         rows.append(row)
     return rows
 

@@ -130,6 +130,12 @@ def empty_travel_modelled(r: SimResult) -> bool:
     return r.config.empty_travel and "boş seyir" not in r.not_modelled
 
 
+def empty_travel_share(loaded_m: float, empty_m: float) -> float:
+    """Boş seyrin katedilen toplam mesafedeki payı (0–1); hiç hareket yoksa 0."""
+    total = loaded_m + empty_m
+    return empty_m / total if total > 0 else 0.0
+
+
 def _travel_cost_per_hour(r: SimResult, project: Project) -> float:
     """Katedilen her metre (yüklü + boş) birim maliyetle çarpılır."""
     window_h = (r.config.duration_s - r.config.warmup_s) / 3600.0
