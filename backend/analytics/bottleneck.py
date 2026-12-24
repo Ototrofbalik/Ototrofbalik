@@ -18,7 +18,8 @@ W_UTIL, W_WAIT, W_QLEN = 0.5, 0.3, 0.2
 _POOL_LABEL = {"operator": "Operatör havuzu", "forklift": "Forklift filosu", "agv": "AGV filosu"}
 BREAKDOWN_LABELS = {
     "processing_s": "İşlem", "setup_s": "Hazırlık", "transport_s": "Taşıma", "loadunload_s": "Yükleme/boşaltma",
-    "resource_wait_s": "Kaynak bekleme", "queue_s": "Kuyrukta bekleme",
+    "resource_wait_s": "Kaynak bekleme",
+    "empty_wait_s": "Aracın boş gelişini bekleme", "queue_s": "Kuyrukta bekleme",
 }
 
 
@@ -49,13 +50,14 @@ def analyze_bottlenecks(result: SimResult) -> dict:
         r["rank"] = i
     resource_constraints = [
         {"vehicle": r.vehicle.value, "utilization": r.utilization, "distance_m": r.distance_m,
-         "saturated": r.utilization >= SATURATED_UTIL}
+         "empty_travel_m": r.empty_travel_m, "saturated": r.utilization >= SATURATED_UTIL}
         for r in sorted(result.resources, key=lambda r: -r.utilization)
     ]
     k = result.kpis
     breakdown = {
         "processing_s": k.avg_processing_s, "setup_s": k.avg_setup_s, "transport_s": k.avg_transport_s,
-        "loadunload_s": k.avg_loadunload_s, "resource_wait_s": k.avg_resource_wait_s, "queue_s": k.avg_queue_s,
+        "loadunload_s": k.avg_loadunload_s, "resource_wait_s": k.avg_resource_wait_s,
+        "empty_wait_s": k.avg_empty_wait_s, "queue_s": k.avg_queue_s,
     }
     total = sum(breakdown.values())
     shares = {n: (v / total if total > 0 else 0.0) for n, v in breakdown.items()}
@@ -94,11 +96,13 @@ _KPI_META: dict[str, tuple[str, int]] = {
     "max_queue_len": ("adet", -1),
     "total_travel_distance_m": ("m", -1),
     "total_travel_time_s": ("s", -1),
+    "empty_travel_distance_m": ("m", -1),
     "avg_processing_s": ("s", 0),
     "avg_setup_s": ("s", 0),
     "avg_transport_s": ("s", -1),
     "avg_loadunload_s": ("s", -1),
     "avg_resource_wait_s": ("s", -1),
+    "avg_empty_wait_s": ("s", -1),
     "avg_queue_s": ("s", -1),
 }
 _FLOW_META = {
@@ -121,9 +125,10 @@ def _delta(name: str, unit: str, direction: int, b: float, s: float) -> KpiDelta
 
 
 def _travel_cost_per_hour(r: SimResult, project: Project) -> float:
+    """Katedilen her metre (yüklü + boş) birim maliyetle çarpılır."""
     window_h = (r.config.duration_s - r.config.warmup_s) / 3600.0
     cpm = project.cost.cost_per_meter
-    return sum(rs.distance_m * cpm.get(rs.vehicle, 0.0) for rs in r.resources) / window_h
+    return sum((rs.distance_m + rs.empty_travel_m) * cpm.get(rs.vehicle, 0.0) for rs in r.resources) / window_h
 
 
 def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: FlowMetrics | None = None,
@@ -158,7 +163,7 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
         s = _travel_cost_per_hour(scenario, project)
         savings = {"travel_cost_per_hour": b - s, "baseline_travel_cost_per_hour": b, "scenario_travel_cost_per_hour": s}
         notes.append(
-            f"Tasarruf yalnız taşıma mesafesi x birim maliyetten ({project.cost.currency}/saat); işgücü maliyeti dahil değil."
+            f"Tasarruf yalnız katedilen mesafe (yüklü + boş seyir) x birim maliyetten ({project.cost.currency}/saat); işgücü maliyeti dahil değil."
             + (" Maliyetler varsayımsaldır." if project.cost.assumed else "")
         )
     return ScenarioComparison(

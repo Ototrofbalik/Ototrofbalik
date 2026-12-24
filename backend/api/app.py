@@ -8,7 +8,17 @@ from fastapi.responses import JSONResponse
 
 from backend import services
 from backend.integrations import integration_status
-from backend.schemas import Layout, OptimizationConfig, OptimizationResult, Project, SimConfig, SimResult
+from backend.schemas import (
+    Layout,
+    OptimizationConfig,
+    OptimizationResult,
+    Project,
+    ResourceScenario,
+    ScenarioExperiment,
+    ScenarioExperimentConfig,
+    SimConfig,
+    SimResult,
+)
 
 router = APIRouter()
 
@@ -159,6 +169,26 @@ def latest_simulation(project_id: str, layout_id: str | None = Query(default=Non
 @router.get("/simulations/{run_id}", response_model=SimResult)
 def get_simulation(run_id: int) -> SimResult:
     return services.get_simulation(run_id)
+
+
+# ---- kaynak senaryoları
+@router.get("/projects/{project_id}/resource-scenarios/suggested", response_model=list[ResourceScenario])
+def suggested_resource_scenarios(project_id: str) -> list[ResourceScenario]:
+    return services.suggest_resource_scenarios(project_id)
+
+
+@router.post("/projects/{project_id}/resource-scenarios", status_code=201)
+def run_resource_scenarios(project_id: str, config: ScenarioExperimentConfig) -> dict[str, Any]:
+    exp_id, result = services.run_scenario_experiment_for(project_id, config)
+    return {"experiment_id": exp_id, "result": result.model_dump(mode="json")}
+
+
+@router.get("/projects/{project_id}/resource-scenarios/latest", response_model=ScenarioExperiment)
+def latest_resource_scenarios(project_id: str, layout_id: str | None = Query(default=None)) -> ScenarioExperiment:
+    found = services.get_latest_scenario_experiment(project_id, layout_id)
+    if found is None:
+        raise HTTPException(404, "Bu layout için kayıtlı senaryo deneyi yok.")
+    return found[1]
 
 
 # ---- optimizasyon

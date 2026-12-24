@@ -6,6 +6,8 @@ Model özeti (ayrıntı: docs/simulation_methodology.md):
   (capacity + queue_capacity) modellenir; sonraki istasyonda yer yoksa varlık mevcut istasyonu tutarak bekler (blokaj).
 - Operatör havuzu `simpy.Store` (kimlikli); hem `requires_operator` işlemleri hem operatör taşımaları aynı havuzu kullanır.
 - Taşıma süresi = mesafe / hız + yükleme + boşaltma; mesafe `RouteSet`'ten okunur, rota yoksa/ulaşılamazsa hata.
+- Boş seyir (`SimConfig.empty_travel`): araç/operatör son bulunduğu istasyondan yeni işe `EmptyRouter` rotasıyla boş gider;
+  bu sürede tahsislidir (doluluğa girer), parti `empty_wait_s` olarak bekler.
 - CRN: her ürün için ayrı varış ve ayrı işlem-süresi `numpy.random.Generator` (SeedSequence([seed, akış, ürün])).
 """
 from __future__ import annotations
@@ -18,6 +20,7 @@ import simpy
 from scipy import stats as sp_stats
 
 from backend.analytics.bottleneck import analyze_bottlenecks
+from backend.routing.engine import EmptyRouter
 from backend.schemas import (
     CI,
     EventRecord,
@@ -26,6 +29,7 @@ from backend.schemas import (
     Project,
     ResourceConfig,
     ResourceStats,
+    Route,
     RouteSet,
     SimConfig,
     SimKPIs,
@@ -82,6 +86,7 @@ class _Entity:
     mults: list[float]
     queue_s: float = 0.0
     resource_wait_s: float = 0.0
+    empty_wait_s: float = 0.0
     processing_s: float = 0.0
     setup_s: float = 0.0
     transport_s: float = 0.0
@@ -109,6 +114,9 @@ class _Pool:
     busy: _Level
     distance_m: float = 0.0
     travel_s: float = 0.0
+    empty_m: float = 0.0
+    empty_s: float = 0.0
+    at: dict[str, str] = field(default_factory=dict)   # kaynak kimliği -> son bulunduğu istasyon (yoksa bilinmiyor)
 
 
 @dataclass
@@ -118,6 +126,7 @@ class _RepOut:
     resources: list[ResourceStats]
     events: list[EventRecord]
     notes: list[str]
+    empty_routes: list[Route]
 
 
 # --------------------------------------------------------------------------- doğrulama
@@ -167,11 +176,15 @@ def _validate(project: Project, routes: RouteSet, cfg: SimConfig) -> dict[Vehicl
 
 # --------------------------------------------------------------------------- bir replikasyon
 class _Replication:
-    def __init__(self, project: Project, routes: RouteSet, cfg: SimConfig, seed: int, record_events: bool):
+    def __init__(self, project: Project, routes: RouteSet, cfg: SimConfig, seed: int, record_events: bool,
+                 router: EmptyRouter | None):
         self.project, self.routes, self.cfg, self.seed = project, routes, cfg, seed
         self.w0, self.w1 = cfg.warmup_s, cfg.duration_s
         self.env = simpy.Environment()
         self.record = record_events
+        self.router = router
+        self.used_empty: dict[tuple[str, str, VehicleType, str], Route] = {}
+        self.empty_unreachable: dict[tuple[str, str, VehicleType], int] = {}
         self.events: list[EventRecord] = []
         self.events_truncated = False
         res_by_v = _validate(project, routes, cfg)
@@ -264,6 +277,7 @@ class _Replication:
                 opid = yield pool.store.get()
                 ent.resource_wait_s += env.now - t0
                 pool.busy.change(env.now, +1)
+                yield from self._reposition(ent, pool, opid, ws.id, "work")
             base = step.processing_time_s if step.processing_time_s is not None else ws.processing_time_s
             setup = step.setup_time_s if step.setup_time_s is not None else ws.setup_time_s
             proc = base * ent.mults[i]
@@ -308,6 +322,32 @@ class _Replication:
         if self.w0 <= env.now <= self.w1:
             self.done.append(ent)
 
+    def _reposition(self, ent: _Entity, pool: _Pool, rid: str, target: str, leg: str):
+        """Tahsis edilen kaynağın son konumundan işe boş gidişi. Aynı istasyonda 0; ilk işte konum bilinmez, 0."""
+        src = pool.at.get(rid)
+        pool.at[rid] = target
+        if self.router is None or src is None or src == target:
+            return
+        v = pool.cfg.vehicle
+        r = self.router.route(src, target, v, leg)
+        if not r.reachable:          # tek yönlü/kapalı ağ: sessizce geçilmez, notes'a yazılır
+            k = (src, target, v)
+            self.empty_unreachable[k] = self.empty_unreachable.get(k, 0) + 1
+            return
+        if r.distance_m <= 0:
+            return
+        self.used_empty[(src, target, v, leg)] = r
+        kw = dict(station_id=target if leg == "work" else None, from_id=src, to_id=target, vehicle=v,
+                  resource_id=rid, distance_m=r.distance_m)
+        self._log(EventType.EMPTY_TRAVEL_STARTED, ent, **kw)
+        dur = r.distance_m / pool.cfg.speed_mps
+        ov = _overlap(self.env.now, self.env.now + dur, self.w0, self.w1)
+        pool.empty_m += r.distance_m * ov / dur
+        pool.empty_s += ov
+        yield self.env.timeout(dur)
+        ent.empty_wait_s += dur
+        self._log(EventType.EMPTY_TRAVEL_COMPLETED, ent, **kw)
+
     def _transport(self, ent: _Entity, a: str, b: str, v: VehicleType):
         env = self.env
         pool = self.pools[v]
@@ -319,6 +359,7 @@ class _Replication:
         rid = yield pool.store.get()
         ent.resource_wait_s += env.now - t0
         pool.busy.change(env.now, +1)
+        yield from self._reposition(ent, pool, rid, a, "pickup")
         self._log(EventType.TRANSPORT_STARTED, ent, from_id=a, to_id=b, vehicle=v, resource_id=rid, distance_m=dist)
         travel = dist / rc.speed_mps
         t_start = env.now
@@ -328,6 +369,7 @@ class _Replication:
             pool.distance_m += dist * ov / travel
         pool.travel_s += ov
         yield env.timeout(rc.load_time_s + travel + rc.unload_time_s)
+        pool.at[rid] = b
         pool.store.put(rid)
         pool.busy.change(env.now, -1)
         ent.transport_s += travel
@@ -360,11 +402,13 @@ class _Replication:
             max_queue_len=max((s.max_q for s in self.stations.values()), default=0),
             total_travel_distance_m=sum(p.distance_m for p in self.pools.values()),
             total_travel_time_s=sum(p.travel_s for p in self.pools.values()),
+            empty_travel_distance_m=sum(p.empty_m for p in self.pools.values()),
             avg_processing_s=mean(lambda e: e.processing_s),
             avg_setup_s=mean(lambda e: e.setup_s),
             avg_transport_s=mean(lambda e: e.transport_s),
             avg_loadunload_s=mean(lambda e: e.loadunload_s),
             avg_resource_wait_s=mean(lambda e: e.resource_wait_s),
+            avg_empty_wait_s=mean(lambda e: e.empty_wait_s),
             avg_queue_s=mean(lambda e: e.queue_s),
         )
         sts = []
@@ -381,7 +425,8 @@ class _Replication:
             ))
         rss = [
             ResourceStats(vehicle=v, utilization=p.busy.area / (p.cfg.count * window) if p.cfg.count else 0.0,
-                          distance_m=p.distance_m, busy_s=p.busy.area, empty_travel_m=0.0)
+                          distance_m=p.distance_m, busy_s=p.busy.area, empty_travel_m=p.empty_m,
+                          empty_travel_s=p.empty_s)
             for v, p in self.pools.items()
         ]
         notes: list[str] = []
@@ -390,9 +435,13 @@ class _Replication:
         for pid, c in self.rejected.items():
             if c:
                 notes.append(f"Ürün {pid}: max_wip sınırı nedeniyle {c} varış reddedildi (kayıp).")
+        if self.empty_unreachable:
+            legs = ", ".join(f"{a} -> {b} ({v.value})" for a, b, v in self.empty_unreachable)
+            notes.append(f"Boş dönüş rotası bulunamadı: {sum(self.empty_unreachable.values())} görevde boş seyir "
+                         f"hesaba katılmadı ({legs}).")
         notes.append(f"Replikasyon (seed={self.seed}): {self.created} parti oluşturuldu, "
                      f"{len(self.done)} parti pencerede tamamlandı.")
-        return _RepOut(kpis, sts, rss, self.events, notes)
+        return _RepOut(kpis, sts, rss, self.events, notes, list(self.used_empty.values()))
 
 
 # --------------------------------------------------------------------------- toplama
@@ -452,19 +501,22 @@ def _aggregate_resources(reps: list[list[ResourceStats]]) -> list[ResourceStats]
             utilization=float(np.mean([c.utilization for c in col])),
             distance_m=float(np.mean([c.distance_m for c in col])),
             busy_s=float(np.mean([c.busy_s for c in col])),
-            empty_travel_m=0.0,
+            empty_travel_m=float(np.mean([c.empty_travel_m for c in col])),
+            empty_travel_s=float(np.mean([c.empty_travel_s for c in col])),
         ))
     return out
 
 
-def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None = None) -> SimResult:
+def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None = None,
+                   record_events: bool = True) -> SimResult:
     """Rota mesafeleri `routes` içinden (gerçek ağ rotası) gelir. Replikasyonlar seed+i ile; CRN: aynı seed
     iki senaryoda aynı varış/işlem süresi akışını üretmelidir (varış ve süre akışları ayrı RNG'ler).
     Kaynaklar simpy.Resource/Store; olay logu tüm EventType'ları içerir.
 
     Hata: rota yok/ulaşılamaz -> RouteUnavailableError; diğer geçersiz girdi -> SimulationError (ikisi de ValueError)."""
     cfg = config or project.sim_config
-    reps = [_Replication(project, routes, cfg, cfg.seed + i, record_events=(i == 0)).run()
+    router = EmptyRouter(project.layout, routes.mode) if cfg.empty_travel else None
+    reps = [_Replication(project, routes, cfg, cfg.seed + i, record_events and i == 0, router).run()
             for i in range(cfg.replications)]
     kp = [r.kpis for r in reps]
     kpis = _aggregate_kpis(kp)
@@ -479,7 +531,11 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
     if kpis.completed == 0:
         notes.append("Pencerede tamamlanan ürün yok; süre KPI'ları 0 gösterilir (veri yok anlamında).")
     notes.append("Lead time = cycle time (sipariş serbest bırakma/bitmiş ürün gecikmesi modellenmedi).")
-    notes.append("Boşta/boş araç seyri modellenmedi (empty_travel_m = 0).")
+    if cfg.empty_travel:
+        notes.append("Boş seyir modellendi: araç ve operatör son bulunduğu istasyondan yeni işe koridor rotasıyla boş gider. "
+                     "Her kaynağın ilk işinde başlangıç yeri bilinmediğinden boş seyir 0 alınır; istasyon içi hareket sayılmaz.")
+    else:
+        notes.append("Boşta/boş araç seyri modellenmedi (empty_travel_m = 0).")
     result = SimResult(
         layout_id=project.layout.id, config=cfg, seed=cfg.seed, kpis=kpis,
         stations=_aggregate_stations([r.stations for r in reps]),
@@ -487,8 +543,10 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
         events=reps[0].events,
         replication_kpis=kp if cfg.replications > 1 else [],
         ci95=_ci95(kp),
-        notes=notes,
+        notes=notes, empty_routes=reps[0].empty_routes,
     )
+    if not cfg.empty_travel:
+        result.not_modelled = [*result.not_modelled, "boş seyir"]
     result.not_modelled = [*result.not_modelled, "öncelik/dağıtım kuralları (FIFO varsayıldı)"]
     result.bottleneck_station_id = analyze_bottlenecks(result)["bottleneck_station_id"]
     return result

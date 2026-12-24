@@ -6,6 +6,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from .common import Strict, VehicleType
+from .flow import Route
 
 
 class ResourceConfig(Strict):
@@ -32,6 +33,7 @@ class SimConfig(Strict):
     resources: list[ResourceConfig]
     arrival: str = "poisson"       # poisson | deterministic
     processing_variability: str = "deterministic"   # deterministic | triangular(±%20)
+    empty_travel: bool = True      # araç/operatör bir sonraki işe boş gider (koridor rotası); False = anında belirir
 
 
 class EventType(StrEnum):
@@ -40,6 +42,8 @@ class EventType(StrEnum):
     PROCESS_STARTED = "process_started"
     PROCESS_FINISHED = "process_finished"
     TRANSPORT_REQUESTED = "transport_requested"
+    EMPTY_TRAVEL_STARTED = "empty_travel_started"       # station_id dolu => işlem için yürüyüş; boş => yük almaya gidiş
+    EMPTY_TRAVEL_COMPLETED = "empty_travel_completed"
     TRANSPORT_STARTED = "transport_started"
     TRANSPORT_COMPLETED = "transport_completed"
     ENTITY_COMPLETED = "entity_completed"
@@ -72,9 +76,10 @@ class StationStats(Strict):
 class ResourceStats(Strict):
     vehicle: VehicleType
     utilization: float
-    distance_m: float
-    busy_s: float
-    empty_travel_m: float = 0.0   # boş seyir; modellenmediyse 0.0 ve docs'ta belirtilir
+    distance_m: float             # yalnız yüklü seyir
+    busy_s: float                 # tahsisli süre (boş seyir dahil)
+    empty_travel_m: float = 0.0   # boş seyir; modellenmediyse 0.0 (SimResult.not_modelled'da yazar)
+    empty_travel_s: float = 0.0
 
 
 class SimKPIs(Strict):
@@ -85,14 +90,16 @@ class SimKPIs(Strict):
     avg_wip: float
     avg_queue_wait_s: float
     max_queue_len: int
-    total_travel_distance_m: float
+    total_travel_distance_m: float          # yüklü seyir
     total_travel_time_s: float
+    empty_travel_distance_m: float = 0.0    # boş seyir (eski kayıtlarda alan yok => 0)
     # zaman ayrışımı (ürün başına ortalama, s)
     avg_processing_s: float
     avg_setup_s: float
     avg_transport_s: float
     avg_loadunload_s: float
-    avg_resource_wait_s: float
+    avg_resource_wait_s: float              # boşta araç/operatör bekleme (yolda geçen süre hariç)
+    avg_empty_wait_s: float = 0.0           # tahsis edilen aracın/operatörün boş gelişini bekleme
     avg_queue_s: float
 
 
@@ -114,5 +121,6 @@ class SimResult(Strict):
     replication_kpis: list[SimKPIs] = Field(default_factory=list)
     ci95: dict[str, CI] = Field(default_factory=dict)         # kpi adı -> CI (replications>1)
     bottleneck_station_id: str | None = None
-    not_modelled: list[str] = Field(default_factory=lambda: ["arıza", "trafik çakışması", "vardiya", "boş seyir"])
+    empty_routes: list[Route] = Field(default_factory=list)   # replikasyon 0'da kullanılan boş seyir rotaları (leg: pickup|work)
+    not_modelled: list[str] = Field(default_factory=lambda: ["arıza", "trafik çakışması", "vardiya"])
     notes: list[str] = Field(default_factory=list)

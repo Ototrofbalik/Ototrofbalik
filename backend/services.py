@@ -29,6 +29,7 @@ from backend.models import (
     ProductRow,
     ProjectRow,
     ReportRow,
+    ScenarioExperimentRow,
     SimulationMetricRow,
     SimulationRunRow,
     SimulationScenarioRow,
@@ -47,8 +48,11 @@ from backend.schemas import (
     OptimizationResult,
     Product,
     Project,
+    ResourceScenario,
     RouteSet,
     RouteStep,
+    ScenarioExperiment,
+    ScenarioExperimentConfig,
     SimConfig,
     SimResult,
     ToolCallRecord,
@@ -409,6 +413,44 @@ def apply_optimization_alternative(project_id: str, opt_id: int, alternative_id:
             layout = alt.layout.model_copy(update={"parent_id": result.baseline_layout_id})
             return save_layout_version(project_id, layout)
     raise NotFoundError(f"Alternatif bulunamadı: {alternative_id}")
+
+
+# --------------------------------------------------------------------------- kaynak senaryoları
+def suggest_resource_scenarios(project_id: str) -> list[ResourceScenario]:
+    from backend.simulation.experiments import suggest_scenarios
+
+    return suggest_scenarios(get_project(project_id), get_latest_sim(project_id))
+
+
+def run_scenario_experiment_for(project_id: str, config: ScenarioExperimentConfig) -> tuple[int, ScenarioExperiment]:
+    """Aktif layout üzerinde senaryo deneyini koşar ve kaydeder. Proje ayarını veya layout'u DEĞİŞTİRMEZ;
+    simulation_runs'a yazmaz (son simülasyon mevcut durum olarak kalır)."""
+    project = get_project(project_id)
+
+    def _run() -> ScenarioExperiment:
+        from backend.simulation.experiments import run_scenario_experiment
+
+        return run_scenario_experiment(project, compute_flow(project)[0], config)
+
+    result = _call_domain("Senaryo deneyi", _run)
+    with session_scope() as s:
+        row = ScenarioExperimentRow(project_id=project_id, layout_id=result.layout_id, result=result.model_dump(mode="json"))
+        s.add(row)
+        s.flush()
+        return row.id, result
+
+
+def get_latest_scenario_experiment(project_id: str, layout_id: str | None = None) -> tuple[int, ScenarioExperiment] | None:
+    """Verilen (yoksa aktif) layout için son deney; yoksa None."""
+    with session_scope() as s:
+        prow = s.get(ProjectRow, project_id)
+        if prow is None:
+            raise NotFoundError(f"Proje bulunamadı: {project_id}")
+        row = s.scalar(select(ScenarioExperimentRow).where(
+            ScenarioExperimentRow.project_id == project_id,
+            ScenarioExperimentRow.layout_id == (layout_id or prow.active_layout_id))
+            .order_by(ScenarioExperimentRow.id.desc()).limit(1))
+        return (row.id, ScenarioExperiment.model_validate(row.result)) if row else None
 
 
 # --------------------------------------------------------------------------- agent kayıtları

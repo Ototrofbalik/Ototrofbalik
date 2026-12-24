@@ -1,4 +1,4 @@
-"""[Gemini Integration Engineer] 18 tool'un tanımı + Pydantic arg modelleri + Gemini FunctionDeclaration üretimi.
+"""[Gemini Integration Engineer] 19 tool'un tanımı + Pydantic arg modelleri + Gemini FunctionDeclaration üretimi.
 Tool adları master prompt §5 ile birebir aynı. Handler'lar backend.services üzerinden çalışır.
 
 Kurallar:
@@ -180,6 +180,20 @@ class ConfigureSimulationArgs(_Base):
 
 class RunSimulationArgs(_Base):
     scenario_name: str | None = None
+
+
+class ScenarioArg(Strict):
+    operator_delta: int = Field(default=0, ge=-10, le=10)
+    forklift_delta: int = Field(default=0, ge=-10, le=10)
+    agv_delta: int = Field(default=0, ge=-10, le=10)
+    station_id: str | None = Field(default=None, description="Makine adedi değişecek istasyonun id'si.")
+    machine_delta: int = Field(default=0, ge=-10, le=10, description="station_id istasyonuna eklenecek paralel makine.")
+
+
+class RunResourceScenariosArgs(_Base):
+    scenarios: list[ScenarioArg] | None = Field(default=None, max_length=8,
+                                                description="Boşsa önerilen senaryolar (+1 kaynak, +1 darboğaz makinesi).")
+    replications: int = Field(default=20, ge=2, le=50)
 
 
 class GetSimulationMetricsArgs(_Base):
@@ -442,6 +456,38 @@ def _run_sim(ctx: ToolContext, a: RunSimulationArgs) -> HandlerOutput:
     return HandlerOutput({"run_id": run_id, **_sim_summary(sim)})
 
 
+def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> HandlerOutput:
+    from backend.schemas import ResourceScenario, ScenarioExperimentConfig, VehicleType
+    from backend.simulation.experiments import scenario_name
+
+    pid, project = _project(ctx, a.project_id)
+    if a.scenarios:
+        scs = []
+        for i, x in enumerate(a.scenarios, 1):
+            if x.machine_delta and not x.station_id:
+                raise ToolError("INVALID_ARGS", "machine_delta için station_id gerekir.")
+            veh = {v: n for v, n in ((VehicleType.OPERATOR, x.operator_delta), (VehicleType.FORKLIFT, x.forklift_delta),
+                                     (VehicleType.AGV, x.agv_delta)) if n}
+            stn = {x.station_id: x.machine_delta} if x.station_id and x.machine_delta else {}
+            if not veh and not stn:
+                raise ToolError("INVALID_ARGS", f"{i}. senaryoda adet değişikliği yok.")
+            scs.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, veh, stn), vehicle_delta=veh,
+                                        station_capacity_delta=stn))
+    else:
+        scs = services.suggest_resource_scenarios(pid)
+    if not scs:
+        raise ToolError("NO_SCENARIO", "Denenecek kaynak yok: projede tanımlı araç/operatör bulunmuyor.")
+    exp_id, exp = services.run_scenario_experiment_for(
+        pid, ScenarioExperimentConfig(scenarios=scs, replications=a.replications))
+    keep = ("throughput_per_hour", "avg_cycle_time_s", "avg_wip")
+    return HandlerOutput({
+        "experiment_id": exp_id, "layout_id": exp.layout_id, "replications": a.replications,
+        "baseline": {k: getattr(exp.baseline.kpis, k) for k in keep},
+        "scenarios": [{"id": o.scenario.id, "name": o.scenario.name, "bottleneck_station_id": o.sim.bottleneck_station_id,
+                       "deltas": [_dump(d) for d in o.deltas if d.name in keep]} for o in exp.outcomes],
+        "ranking": exp.ranking, "findings": exp.findings, "notes": exp.notes})
+
+
 def _get_sim(ctx: ToolContext, run_id: int | None, project_id: str | None) -> tuple[int | None, Any]:
     if run_id is not None:
         return run_id, services.get_simulation(run_id)
@@ -616,6 +662,9 @@ _SPECS = [
           "belirler; kayıtlı projeyi değiştirmez.", ConfigureSimulationArgs, _configure_sim),
     _spec("run_simpy_simulation", "SimPy simülasyonunu çalıştırır ve sonucu kaydeder.",
           RunSimulationArgs, _run_sim),
+    _spec("run_resource_scenarios", "Operatör, araç veya makine ekleme/çıkarma senaryolarını mevcut durumla aynı rastgele "
+          "akışlarla karşılaştırır (eşleştirilmiş %95 aralık). Projeyi değiştirmez.",
+          RunResourceScenariosArgs, _resource_scenarios),
     _spec("get_simulation_metrics", "Kayıtlı bir simülasyon koşusunun KPI'larını getirir.",
           GetSimulationMetricsArgs, _sim_metrics),
     _spec("analyze_bottlenecks", "Simülasyon sonucundan darboğaz analizi yapar.",

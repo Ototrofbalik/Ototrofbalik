@@ -6,12 +6,12 @@ from pydantic import Field
 
 from backend.schemas.common import Strict
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Varlık segment türleri (Segs.kind)
 SEG_QUEUE, SEG_PROCESS, SEG_BLOCKED, SEG_VEH_WAIT, SEG_LOAD, SEG_TRAVEL, SEG_UNLOAD = range(7)
 # Araç segment türleri (VSegs.kind)
-VSEG_IDLE, VSEG_WORK, VSEG_LOAD, VSEG_TRAVEL, VSEG_UNLOAD = range(5)
+VSEG_IDLE, VSEG_WORK, VSEG_LOAD, VSEG_TRAVEL, VSEG_UNLOAD, VSEG_EMPTY = range(6)   # EMPTY: yüksüz/boş gidiş
 
 
 class TwinMeta(Strict):
@@ -28,7 +28,9 @@ class TwinMeta(Strict):
     bottleneck_station_id: str | None = None
     not_modelled: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
-    teleport_count: int = 0           # boş seyir modellenmediği için 'ışınlanan' görev sayısı
+    empty_travel: bool = False        # koşuda boş seyir modellendi mi (SimConfig.empty_travel ve logda karşılığı var)
+    empty_travel_m: float = 0.0       # gösterilen replikasyonda toplam boş seyir (m)
+    teleport_count: int = 0           # farklı noktadan başlayıp boş seyir segmenti OLMAYAN görev sayısı
     vehicle_colors: dict[str, str] = Field(default_factory=dict)
     vehicle_labels: dict[str, str] = Field(default_factory=dict)
 
@@ -72,6 +74,7 @@ class PathV(Strict):
     from_id: str
     to_id: str
     vehicle: str
+    leg: str = "loaded"               # loaded | pickup | work (Route.leg ile aynı)
     pts: list[list[float]]
     cum: list[float]                  # kümülatif yay uzunluğu (len == len(pts))
     len: float
@@ -115,7 +118,8 @@ class VehicleV(Strict):
 
 
 class VSegs(Strict):
-    """Araç aralıkları. ref: IDLE/WORK'te 'noktalar' için station indeksi, -1 = park tepsisi (konum modellenmedi); TRAVEL'da paths indeksi."""
+    """Araç aralıkları. ref: IDLE/WORK'te 'noktalar' için station indeksi, -1 = park tepsisi (konum modellenmedi); TRAVEL ve EMPTY'de paths indeksi.
+    EMPTY'de ent = aracı bekleyen varlık (taşınmıyor)."""
     veh: list[int] = Field(default_factory=list)
     kind: list[int] = Field(default_factory=list)
     t0: list[float] = Field(default_factory=list)

@@ -131,13 +131,14 @@ class _Network:
         self._graphs[vehicle] = g
         return g
 
-    def route(self, from_id: str, to_id: str, vehicle: VehicleType) -> list[XY] | None:
+    def route(self, from_id: str, to_id: str, vehicle: VehicleType, start: str = "out", end: str = "in",
+              ) -> list[XY] | None:
         g = self.graph(vehicle)
-        src_t = self.terms[(from_id, "out")]
-        dst_t = self.terms[(to_id, "in")]
+        src_t = self.terms[(from_id, start)]
+        dst_t = self.terms[(to_id, end)]
         pos: dict = {n: n for n in g.nodes}
-        s_pt = terminal_point(self.layout.station(from_id), "out")
-        d_pt = terminal_point(self.layout.station(to_id), "in")
+        s_pt = terminal_point(self.layout.station(from_id), start)
+        d_pt = terminal_point(self.layout.station(to_id), end)
         pos["SRC"], pos["DST"] = s_pt, d_pt
         added: list = []
         try:
@@ -212,15 +213,55 @@ def compute_routes(layout: Layout, edges: list[FlowEdge], mode: str = "network")
             pts = _dedupe(pts)
             d = polyline_length(pts)
         else:
-            o, i = terminal_point(a, "out"), terminal_point(b, "in")
-            if mode == "euclidean":
-                pts, d = [o, i], dist(o, i)
-            else:
-                corner = (i[0], o[1])
-                pts, d = _dedupe([o, corner, i]), abs(o[0] - i[0]) + abs(o[1] - i[1])
+            pts, d = _approx_path(terminal_point(a, "out"), terminal_point(b, "in"), mode)
         routes.append(Route(from_id=e.from_id, to_id=e.to_id, vehicle=e.vehicle,
                             points=[Point(x=p[0], y=p[1]) for p in pts], distance_m=d, mode=mode))
     return RouteSet(layout_id=layout.id, mode=mode, routes=routes, unreachable=unreachable)
+
+
+def _approx_path(o: XY, i: XY, mode: str) -> tuple[list[XY], float]:
+    if mode == "euclidean":
+        return [o, i], dist(o, i)
+    return _dedupe([o, (i[0], o[1]), i]), abs(o[0] - i[0]) + abs(o[1] - i[1])
+
+
+class EmptyRouter:
+    """Boş seyir rotaları (istendikçe hesaplanır, önbelleklenir). Araç bir işi bitirince o istasyonun GİRİŞ
+    noktasındadır (boşalttığı / çalıştığı yer). leg='pickup': giriş -> hedefin ÇIKIŞ noktası (yük almaya);
+    leg='work': giriş -> hedefin GİRİŞ noktası (operatör işleme). Yüklü rotalarla aynı ağ kuralları geçerlidir
+    (tek yön, allowed_vehicles, engel). Yol yoksa Route.reachable=False döner; çağıran bunu bildirmek zorundadır."""
+
+    _END = {"pickup": "out", "work": "in"}
+
+    def __init__(self, layout: Layout, mode: str = "network") -> None:
+        if mode not in _MODES:
+            raise ValueError(f"Bilinmeyen rota modu '{mode}'; geçerli: {', '.join(_MODES)}")
+        self.layout, self.mode = layout, mode
+        self._net: _Network | None = None
+        self._cache: dict[tuple[str, str, VehicleType, str], Route] = {}
+
+    def route(self, from_id: str, to_id: str, vehicle: VehicleType, leg: str) -> Route:
+        k = (from_id, to_id, vehicle, leg)
+        if k not in self._cache:
+            self._cache[k] = self._compute(*k)
+        return self._cache[k]
+
+    def _compute(self, a: str, b: str, v: VehicleType, leg: str) -> Route:
+        end = self._END[leg]
+        if self.mode == "network":
+            if self._net is None:
+                self._net = _Network(self.layout)
+            pts = self._net.route(a, b, v, "in", end)
+            if pts is None:
+                return Route(from_id=a, to_id=b, vehicle=v, points=[], distance_m=0.0, reachable=False,
+                             mode=self.mode, leg=leg)
+            pts = _dedupe(pts)
+            d = polyline_length(pts)
+        else:
+            pts, d = _approx_path(terminal_point(self.layout.station(a), "in"),
+                                  terminal_point(self.layout.station(b), end), self.mode)
+        return Route(from_id=a, to_id=b, vehicle=v, points=[Point(x=p[0], y=p[1]) for p in pts], distance_m=d,
+                     mode=self.mode, leg=leg)
 
 
 # --------------------------------------------------------------------------- metrics

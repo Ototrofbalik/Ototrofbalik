@@ -185,6 +185,15 @@ class OptimizationResultRow(Base):
     created_at: Mapped[datetime] = mapped_column(default=_now)
 
 
+class ScenarioExperimentRow(Base):
+    __tablename__ = "scenario_experiments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    layout_id: Mapped[str] = mapped_column(String(128), index=True)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)   # ScenarioExperiment
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+
 class AgentTaskRow(Base):
     __tablename__ = "agent_tasks"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

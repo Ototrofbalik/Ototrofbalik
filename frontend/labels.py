@@ -25,12 +25,14 @@ STATION_KIND = {
 EVENT = {
     "entity_created": "Parti oluşturuldu", "queue_entered": "Kuyruğa girdi", "process_started": "İşlem başladı",
     "process_finished": "İşlem bitti", "transport_requested": "Taşıma istendi",
+    "empty_travel_started": "Boş gidiş başladı", "empty_travel_completed": "Boş gidiş bitti",
     "transport_started": "Taşıma başladı", "transport_completed": "Taşıma bitti",
     "entity_completed": "Parti tamamlandı",
 }
 TIME_SHARE = {
     "processing_s": "işlem", "setup_s": "hazırlık", "transport_s": "taşıma", "loadunload_s": "yükleme/boşaltma",
-    "resource_wait_s": "kaynak bekleme", "queue_s": "kuyruk",
+    "resource_wait_s": "kaynak bekleme", "empty_wait_s": "aracın boş gelişini bekleme",
+    "queue_s": "kuyruk",
 }
 TOOL_STATUS = {"ok": "başarılı", "error": "hata", "needs_approval": "onay bekliyor", "rejected": "reddedildi"}
 
@@ -85,13 +87,15 @@ def station_rows(sim: SimResult, layout: Layout) -> list[dict[str, Any]]:
 
 
 def resource_rows(sim: SimResult) -> list[dict[str, Any]]:
-    show_empty = any(r.empty_travel_m for r in sim.resources)  # modellenmiyorsa hep 0; notta belirtilir
+    show_empty = "boş seyir" not in sim.not_modelled  # modellenmediyse sütun yok; notta belirtilir
     rows = []
     for r in sim.resources:
         row = {"Kaynak": vehicle_label(r.vehicle), "Doluluk (%)": round(r.utilization * 100, 1),
-               "Mesafe (m)": round(r.distance_m, 1), "Meşgul süre (s)": round(r.busy_s, 1)}
+               "Yüklü mesafe (m)": round(r.distance_m, 1), "Meşgul süre (s)": round(r.busy_s, 1)}
         if show_empty:
             row["Boş seyir (m)"] = round(r.empty_travel_m, 1)
+            tot = r.distance_m + r.empty_travel_m
+            row["Boş seyir payı (%)"] = round(r.empty_travel_m / tot * 100, 1) if tot > 0 else 0.0
         rows.append(row)
     return rows
 

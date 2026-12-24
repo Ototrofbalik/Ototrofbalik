@@ -10,6 +10,7 @@ from .tables import (
     ProductRow,
     ProjectRow,
     ReportRow,
+    ScenarioExperimentRow,
     SimulationMetricRow,
     SimulationRunRow,
     SimulationScenarioRow,
@@ -19,5 +20,5 @@ from .tables import (
 __all__ = [
     "AgentTaskRow", "CorridorRow", "FacilityRow", "LayoutRow", "MovementEventRow", "ObstacleRow",
     "OptimizationResultRow", "ProcessRouteRow", "ProductRow", "ProjectRow", "ReportRow",
-    "SimulationMetricRow", "SimulationRunRow", "SimulationScenarioRow", "WorkstationRow",
+    "ScenarioExperimentRow", "SimulationMetricRow", "SimulationRunRow", "SimulationScenarioRow", "WorkstationRow",
 ]

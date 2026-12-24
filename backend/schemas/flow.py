@@ -40,6 +40,8 @@ class Route(Strict):
     distance_m: float
     reachable: bool = True
     mode: str = "network"             # network | euclidean | manhattan  (yaklaşık modlar asla 'network' ile karıştırılmaz)
+    # loaded: çıkış->giriş (yüklü) | pickup: giriş->çıkış (boş, yük almaya) | work: giriş->giriş (boş, işlem yapmaya)
+    leg: str = "loaded"
 
 
 class RouteSet(Strict):
