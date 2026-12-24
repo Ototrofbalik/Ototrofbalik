@@ -60,6 +60,7 @@ def test_util_exact_values_and_scale():
     assert [list(r) for r in h.z] == g.values
     assert (h.zmin, h.zmax) == (0.0, 1.0)
     assert _plain(h.text[0][0]) == f"%{round(g.values[0][0] * 100)}"
+    assert h.customdata[0][0][2] == f"%{g.values[0][0] * 100:.1f}"      # yüzdenin yanına "oran (0–1)" yazılmaz
     assert list(h.x) == list(range(8)) and fig.layout.xaxis.ticktext[0] == "00:00–01:00"
     assert list(fig.layout.yaxis.ticktext) == NAMES
     assert fig.layout.yaxis.range[0] > fig.layout.yaxis.range[1]  # ilk istasyon üstte

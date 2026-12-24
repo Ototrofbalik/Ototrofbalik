@@ -155,7 +155,7 @@ def _fmt_hover(grid: TimeGrid, v: float | None) -> str:
     if v is None:
         return "veri yok"
     if _is_util(grid):
-        return f"%{v * 100:.1f} ({grid.unit})"
+        return f"%{v * 100:.1f}"            # yüzde yazılır; "oran (0–1)" birimi burada yanıltıcı olur
     if grid.metric == "max_queue":
         return f"{round(v)} {grid.unit}"
     return f"{v:.2f} {grid.unit}"
