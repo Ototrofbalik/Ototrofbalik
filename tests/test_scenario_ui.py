@@ -180,12 +180,14 @@ def test_optimization_page_says_single_run_and_warns_on_scope(app):
     services.run_optimization_for(PID, OptimizationConfig(iterations=20))
     _click(app, "top_sim")
     _page(app, "Optimization")
-    assert "tek koşudan gelir" in _text(app) and not app.warning
+    assert "Verim değerleri tek koşudan gelir" in _text(app) and not app.warning
     _page(app, "Simulation")
     app.checkbox(key="sim_empty").uncheck()
     _click(app, label="Simülasyonu çalıştır")
     _page(app, "Optimization")
-    assert any("yalnız birinde boş seyir modellendi" in w.value for w in app.warning)
+    # alt paneldeki karşılaştırma notu değil, sayfanın kendi uyarısı; tek koşu açıklamasının yerini alır
+    assert any(w.value.startswith("Son optimizasyon ile son simülasyondan yalnız birinde") for w in app.warning)
+    assert "Verim değerleri tek koşudan gelir" not in _text(app)
 
 
 def test_export_button_includes_latest_experiment(app):

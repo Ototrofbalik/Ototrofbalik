@@ -34,5 +34,5 @@ DİĞER SAYFALAR: sola dayalı 28px başlık, tam genişlik içerik
 ```
 Sağ asistan paneli (master prompt gereği) korunur ama varsayılan KAPALI; soru gönderilince veya "Asistan" anahtarıyla açılır. İçindekiler:
 Gemini durumu, sohbet, önerilen eylemler, bekleyen onaylar, araç geçmişi. Bekleyen onay varsa panel kapalıyken de görünür uyarı çıkar.
-Dar ekran: menü yatay kayar, düğmeler alt alta, tek sütun.
+Dar ekran: menü yatay kayar, düğmeler alt alta, tek sütun. Saatlik ısı haritalarında hücre yazısı gizlenir (sığmaz, üst üste biner); değer dokununca görünür.
 Örnek/varsayımsal veri etiketi her sayfada görünür kalır (sakin tek satır metin), dürüstlük notları kaldırılmaz.

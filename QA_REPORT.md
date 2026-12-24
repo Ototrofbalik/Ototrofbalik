@@ -93,4 +93,7 @@ Tek koşu yanıltabilir: en iyi yerleşimin verim etkisi seed 42'de +2.4 adet/sa
 
 Kapsam dışı: eklenen makinenin kapladığı alan, yatırım ve işçilik maliyeti, araçların iş bitince park yerine dönmesi, trafik çakışması, arıza, vardiya.
 
-SON_KOSU
+Son koşu (24 Aralık 2026): `ruff check .` temiz; `tests/` ve `tests/qa/` altındaki 35 dosyada 551 testin hepsi geçti (dosya başına ayrı süreç, 4 paralel).
+Tarayıcı kontrolü: 1440 ve 390 px genişlikte Dashboard, Simulation, Digital Twin (yalnız 1440), Optimization, Scenario Comparison ve Reports açıldı; JS hatası ve yatay taşma yok.
+Önceki sürümle (1744d87) oluşturulan veritabanı yeni kodda açıldı: eski kayıtlar "boş seyir modellenmedi" diye okunuyor, eski-yeni karşılaştırması `comparable=False` veriyor.
+Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).

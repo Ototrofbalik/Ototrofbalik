@@ -31,7 +31,7 @@ Kapı G2: merge + pytest + ruff.
 - W3-QA qa-engineer (Sonnet): bağımsız doğrulama; test_end_to_end; rapor↔hesap tutarlılık; offline mod; hata raporu `QA_REPORT.md`
 - Master: QA bulgularını ilgili ajanlara geri yönlendir, düzelt, kapat
 
-## Dalga 4 — Boş seyir ve kaynak senaryoları
+## Dalga 4 — Boş seyir ve kaynak senaryoları ☑
 | ID | Sahip | İş | Kabul |
 |---|---|---|---|
 | W4-CORE | Master | `EmptyRouter`, motorda konum takibi + boş seyir, en yakın boştaki kaynak, `experiments.py`, servis/API/tool, `comparable` | El hesabı, konum sürekliliği, eşleştirilmiş t aralığı el hesabıyla |

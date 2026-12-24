@@ -7,9 +7,11 @@ from statistics import mean, stdev
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from backend import services
 from backend.database import configure_database
+from backend.database.session import session_scope
 from backend.demo.demo_factory import build_demo_project
 from backend.routing.engine import compute_routes, derive_flow_edges
 from backend.schemas import ResourceScenario, ScenarioExperimentConfig, VehicleType
@@ -150,6 +152,18 @@ def test_service_persists_and_keeps_baseline_run(db):
     assert services.get_project(db.id).sim_config == db.sim_config
     with pytest.raises(services.NotFoundError):
         services.get_latest_scenario_experiment("yok")
+
+
+def test_database_of_previous_version_opens_and_gets_the_new_table(tmp_path):
+    url = f"sqlite:///{tmp_path / 'old.db'}"
+    configure_database(url)
+    p = services.ensure_demo_project()
+    with session_scope() as s:                                    # önceki sürümde bu tablo yoktu
+        s.execute(text("DROP TABLE scenario_experiments"))
+    configure_database(url)
+    assert services.get_latest_scenario_experiment(p.id) is None
+    eid, exp = services.run_scenario_experiment_for(p.id, ScenarioExperimentConfig(scenarios=[sc(v={OP: 1})], replications=2))
+    assert services.get_latest_scenario_experiment(p.id) == (eid, exp)
 
 
 def test_saved_simulation_roundtrips_empty_travel(db):

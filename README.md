@@ -39,8 +39,8 @@ Gerçek bağlantıyı bir kez sınamak için: `RUN_GEMINI_LIVE=1 pytest tests/ma
 - **Demo verisi:** Arayüzde "Demo yükle" (30×20 m, 7 istasyon, 2 operatör, 1 forklift).
 - **Layout düzenleme:** *Layout Designer* sayfası; koordinat girişiyle istasyon ekle/taşı/döndür/sil. Çakışma ve ihlaller kırmızı gösterilir; geçersiz taslak kaydedilmez (veya açık onay ister).
 - **Spaghetti Chart:** *Spaghetti Analysis* sayfası; ağ rotaları koridor grafı üzerinde A* ile bulunur. Araç filtresi, ısı haritası, önce/sonra.
-- **Simülasyon:** üst çubukta *Run Simulation* (varsayılan 8 saat, seed 42). Olay logu, KPI'lar, darboğaz. Araç ve operatörler bir sonraki işe koridor üzerinden **boş** gider; bu yol süreye ve doluluğa girer.
-- **Kaynak senaryoları:** *Scenario Comparison* sayfası; "+1 operatör", "+1 forklift", "+1 makine" gibi seçenekleri 20 tekrarla mevcut duruma karşı dener, farkı %95 aralığıyla gösterir.
+- **Simülasyon:** üst çubukta *Run Simulation* (varsayılan 8 saat, seed 42). Olay logu, KPI'lar, darboğaz. Araç ve operatörler bir sonraki işe koridor üzerinden **boş** gider; bu yol süreye ve doluluğa girer (*Simulation* sayfasındaki "Boş seyri modelle" kutusuyla kapatılabilir).
+- **Kaynak senaryoları:** *Scenario Comparison* sayfası; "+1 operatör", "+1 forklift", "+1 makine" gibi seçenekleri veya kendi adet farklarını 20 tekrarla mevcut duruma karşı dener, farkı %95 aralığıyla gösterir. Son deney rapora ve Excel'e eklenir.
 - **Optimizasyon:** *Optimize* (swap, local search, simulated annealing, OR-Tools); yalnız `validate_layout`'tan geçen ≥3 alternatif, aynı seed ile simüle edilir.
 - **Rapor:** *Reports* sayfası; HTML, PDF, Excel, PNG.
 - **AI:** sağ panele yaz, örn. *"Bu tesisi analiz et"*. Layout değiştiren öneriler **onay bekler** (Onayla/Reddet).
