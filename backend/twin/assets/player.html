@@ -145,7 +145,7 @@ var D = JSON.parse(document.getElementById('twin-data').textContent);
 var M = D.meta, SC = D.scene, EN = D.entities, SG = D.segs, VS = D.vsegs, SER = D.series || {};
 var ST = SC.stations, PATHS = SC.paths, VEH = D.vehicles, PRODS = D.products;
 var TEXT_KIND = ['Kuyrukta', 'İşlemde', 'Blokajda (çıkış bekliyor)', 'Araç bekliyor', 'Yükleniyor', 'Taşınıyor', 'Boşaltılıyor'];
-var TEXT_VKIND = ['Boşta', 'İşlemde (operatör istasyonda)', 'Yükleme', 'Seyir (yüklü)', 'Boşaltma'];
+var TEXT_VKIND = ['Boşta', 'İşlemde (operatör istasyonda)', 'Yükleme', 'Yüklü seyir', 'Boşaltma', 'Boş seyir'];
 var TYPE_LABEL = { forklift: 'Forklift', operator: 'Operatör', agv: 'AGV' };
 var CONS_LABEL = { completed_units: 'Tamamlanan adet', avg_wip: 'Ort. WIP', max_queue_len: 'Maks. kuyruk' };
 var CONS_NOTE = { completed_units: 'Tamamlanan birim (pencere)', avg_wip: 'WIP integrali / pencere', max_queue_len: 'Pencere içi maksimum (sim tanımı)' };
@@ -224,20 +224,27 @@ function stPoint(kind, ref) {
   if (kind === 1) return { x: s.cx, y: s.cy };           /* VSEG_WORK */
   return { x: s.inp[0], y: s.inp[1] };                   /* VSEG_IDLE */
 }
+function isMove(k) { return k === 3 || k === 5; }         /* yüklü (3) veya boş (5) seyir: ref = paths */
+function stName(id) { for (var i = 0; i < ST.length; i++) if (ST[i].id === id) return ST[i].name; return id; }
+function vehState(o) { /* aracın o anki durumu (etiket ve ayrıntı paneli) */
+  if (!o.active) return 'boşta';
+  if (o.kind === 5) { var P = PATHS[VS.ref[o.seg]]; return 'boş gidiyor: ' + stName(P.from_id) + ' → ' + stName(P.to_id); }
+  return TEXT_VKIND[o.kind];
+}
 function vSegEnd(si) { /* aralığın bittiği nokta */
   var k = VS.kind[si];
-  if (k === 3) { var P = pathPos(VS.ref[si], 1); return P; }
+  if (isMove(k)) return pathPos(VS.ref[si], 1);
   return stPoint(k, VS.ref[si]);
 }
 function vSegPos(si, t) {
   var k = VS.kind[si];
-  if (k === 3) { var d = VS.t1[si] - VS.t0[si]; return pathPos(VS.ref[si], d > 0 ? (t - VS.t0[si]) / d : 0); }
+  if (isMove(k)) { var d = VS.t1[si] - VS.t0[si]; return pathPos(VS.ref[si], d > 0 ? (t - VS.t0[si]) / d : 0); }
   return stPoint(k, VS.ref[si]);
 }
 function headingBefore(vi, idx) { /* durağan araç: bir önceki seyirin son yönü */
   for (var j = idx; j >= 0 && j >= idx - 2; j--) {
     var si = vlist[vi][j];
-    if (VS.kind[si] === 3) { var P = PATHS[VS.ref[si]]; if (P && P.pts.length > 1) { var a = P.pts[P.pts.length - 2], b = P.pts[P.pts.length - 1]; return Math.atan2(b[1] - a[1], b[0] - a[0]); } }
+    if (isMove(VS.kind[si])) { var P = PATHS[VS.ref[si]]; if (P && P.pts.length > 1) { var a = P.pts[P.pts.length - 2], b = P.pts[P.pts.length - 1]; return Math.atan2(b[1] - a[1], b[0] - a[0]); } }
   }
   return 0;
 }
@@ -510,7 +517,7 @@ function drawTray(c, tray) {
 }
 function vehTip(i) {
   var o = cur.veh[i];
-  return vehCode[i] + ' = ' + vehLabel(i) + ' · ' + (o.park ? 'konum modellenmedi' : (o.active ? TEXT_VKIND[o.kind] : 'boşta'));
+  return vehCode[i] + ' = ' + vehLabel(i) + ' · ' + (o.park ? 'konum modellenmedi' : vehState(o));
 }
 function drawTip(c) { /* seçili / üzerine gelinen aracın tam adı */
   var i = hover != null ? hover : (selected && selected.type === 'veh' ? selected.idx : null);
@@ -521,11 +528,22 @@ function drawTip(c) { /* seçili / üzerine gelinen aracın tam adı */
   if (y < 10) y = o.sy + vehSize() * 0.5 + 12;
   c.fillStyle = TH.carbon; c.fillRect(x - w / 2, y - 9, w, 18); c.fillStyle = TH.white; c.fillText(txt, x, y + 0.5);
 }
+var EMPTY_DASH = [4, 3];
+function drawTrail(c, o) { /* boş seyirde gidilen kısım: ince kesikli iz */
+  if (!o.active || o.kind !== 5) return;
+  var P = PATHS[VS.ref[o.seg]], d = VS.t1[o.seg] - VS.t0[o.seg];
+  var s = (d > 0 ? clamp((t - VS.t0[o.seg]) / d, 0, 1) : 0) * P.len;
+  c.save(); c.setLineDash(EMPTY_DASH); c.lineWidth = 1.5; c.strokeStyle = vehColor(o.v); c.beginPath();
+  c.moveTo(X(P.pts[0][0]), Y(P.pts[0][1]));
+  for (var i = 1; i < P.pts.length && P.cum[i] < s; i++) c.lineTo(X(P.pts[i][0]), Y(P.pts[i][1]));
+  c.lineTo(X(o.x), Y(o.y)); c.stroke(); c.restore();
+}
 function drawVehicle(c, o) {
   var col = vehColor(o.v), type = VEH[o.v].type, px = o.sx, py = o.sy, ang = o.park ? 0 : -o.h, alpha = 1;
   var idle = !o.active || o.kind === 0;
   if (o.jump) alpha = clamp(o.fx, 0.7, 1);   /* kod okunur kalsın */
   var loaded = o.active && (o.kind === 2 || o.kind === 3 || o.kind === 4);
+  var empty = o.active && o.kind === 5;   /* boş seyir: aynı simge, içi boş + kesikli kenar */
   var sz = o.park ? traySize() : vehSize(), hh = sz * (type === 'operator' ? 0.9 : 0.66);
   var still = reduceMq && reduceMq.matches;   /* azaltılmış hareket: ışınlanma halkası büyümez */
   if (o.jump && o.ghost) {
@@ -534,8 +552,10 @@ function drawVehicle(c, o) {
   c.save(); c.globalAlpha = alpha; c.translate(px, py); c.rotate(ang);
   var hollow = idle || !loaded && o.kind !== 1;   /* boşta / yüksüz: içi beyaz, yalnız kenar */
   c.lineWidth = 2; c.strokeStyle = col; c.fillStyle = hollow ? TH.white : col;
+  if (empty) c.setLineDash(EMPTY_DASH);
   if (type === 'operator') { c.beginPath(); c.arc(0, 0, sz * 0.45, 0, 6.2832); c.fill(); c.stroke(); }
   else { c.fillRect(-sz / 2, -hh / 2, sz, hh); c.strokeRect(-sz / 2, -hh / 2, sz, hh); }
+  c.setLineDash([]);
   /* yön oku */
   if (type !== 'operator') {
     c.beginPath(); c.moveTo(sz / 2 + 5, 0); c.lineTo(sz / 2 - 1, -hh / 2 - 1); c.lineTo(sz / 2 - 1, hh / 2 + 1); c.closePath(); c.fillStyle = col; c.fill();
@@ -568,6 +588,7 @@ function render(force) {
   var stStates = [], i, k;
   for (i = 0; i < ST.length; i++) { stStates.push({}); drawStation(c, i, stStates[i]); }
   var tray = placeVehicles(); badges.length = 0; drawTray(c, tray);
+  for (i = 0; i < cur.veh.length; i++) drawTrail(c, cur.veh[i]);   /* izler tüm araçların altında */
   for (i = 0; i < cur.veh.length; i++) drawVehicle(c, cur.veh[i]);
   /* taşınan ürünler araç üzerinde */
   for (k = 0; k < cur.mov.length; k++) {
@@ -634,6 +655,7 @@ function consLabel(k) { /* iç anahtarlar (util_<id>, maxq_<id>, busy_s_<tip>) -
   }
   m = /^busy_s_(.*)$/.exec(k);
   if (m) return (TYPE_LABEL[m[1]] || m[1]) + ' meşgul süresi (s)';
+  if (k === 'empty_travel_m') return 'Boş seyir mesafesi (m)';
   return k.replace(/_/g, ' ');
 }
 function buildConsistency() {
@@ -670,9 +692,17 @@ function buildPanel() {
     var row = el('div', 'row'), n = el('span', 'n', TYPE_LABEL[ty] || ty), x = el('span', 'x', '');
     row.appendChild(n); row.appendChild(x); vh.appendChild(row); vehRows[ty] = x;
   });
-  var tp = el('div', 'row wrap'); tp.appendChild(el('span', 'n', 'Işınlanan görev (modellenmeyen boş seyir)')); tp.appendChild(el('span', 'x', fmtN(M.teleport_count || 0)));
-  tp.title = 'Boş araç seyri modellenmediği için araç, görev başında yeni noktada belirir; arada çizgi çizilmez.';
-  vh.appendChild(tp);
+  var ed = el('div', 'row wrap'); ed.id = 'empty-row';
+  ed.appendChild(el('span', 'n', 'Boş seyir mesafesi (pencere toplamı)'));
+  ed.appendChild(el('span', 'x', M.empty_travel ? fmtN(M.empty_travel_m, 0) + ' m' : 'modellenmedi'));
+  vh.appendChild(ed);
+  if (!M.empty_travel || M.teleport_count) {
+    var tp = el('div', 'row wrap');
+    tp.appendChild(el('span', 'n', M.empty_travel ? 'Işınlanan görev (dönüş rotası yok)' : 'Işınlanan görev (modellenmeyen boş seyir)'));
+    tp.appendChild(el('span', 'x', fmtN(M.teleport_count || 0)));
+    tp.title = (M.empty_travel ? 'Dönüş rotası bulunamadığı için' : 'Boş araç seyri modellenmediği için') + ' araç, görev başında yeni noktada belirir; arada çizgi çizilmez.';
+    vh.appendChild(tp);
+  }
   buildConsistency();
   var wr = $('warns');
   var wl = [];
@@ -718,9 +748,9 @@ function updateDetail() {
   } else if (selected.type === 'veh') {
     var o = cur.veh[selected.idx];
     line('Araç', vehLabel(selected.idx)); line('Tip', TYPE_LABEL[VEH[selected.idx].type] || VEH[selected.idx].type);
-    line('Durum', o.park ? 'konum modellenmedi (ilk görevden önce)' : (o.active ? TEXT_VKIND[o.kind] : 'Boşta'));
-    if (o.ent >= 0) line('Taşınan/işlenen', EN.id[o.ent]);
-    if (o.jump) line('Not', 'Işınlanma: boş seyir modellenmedi, araç bu noktada belirdi.');
+    line('Durum', o.park ? 'konum modellenmedi (ilk görevden önce)' : vehState(o));
+    if (o.ent >= 0) line(o.kind === 5 ? 'Bekleyen parti' : 'Taşınan/işlenen', EN.id[o.ent]);
+    if (o.jump) line('Not', 'Işınlanma: ' + (M.empty_travel ? 'dönüş rotası yok' : 'boş seyir modellenmedi') + ', araç bu noktada belirdi.');
   } else {
     var s = ST[selected.idx], i = selected.idx;
     line('İstasyon', s.name + ' (' + s.id + ')'); line('Kapasite', fmtN(s.capacity) + (s.requires_operator ? ' · operatör gerekir' : ''));
@@ -752,8 +782,10 @@ function setup() {
   var band = $('band'), notes = (M.notes || []).slice(), ti = -1;
   notes.forEach(function (n, i) { if (ti < 0 && M.teleport_count && /ışınlanma/.test(n)) ti = i; });
   if (ti >= 0) notes.splice(ti, 1);   /* sayı ilk satırda 'boş araç seyri' yanında gösterilir */
-  var first = 'boş araç seyri' + (M.teleport_count ? ' (' + fmtN(M.teleport_count) + ' görev farklı noktadan başladı: ışınlanma)' : '');
-  var nm = [first, 'arıza', 'trafik/çakışma', 'vardiya'];
+  var tele = M.teleport_count ? fmtN(M.teleport_count) + ' görev farklı noktadan başladı: ışınlanma' : '';
+  var nm = ['arıza', 'trafik/çakışma', 'vardiya'];
+  if (!M.empty_travel) nm.unshift('boş araç seyri' + (tele ? ' (' + tele + ')' : ''));
+  else if (tele) nm.unshift('dönüş rotası bulunamayan hareket (' + tele + ')');
   (M.not_modelled || []).forEach(function (x) { if (!/boş araç|boş seyir|arıza|trafik|vardiya/i.test(x) && nm.indexOf(x) < 0) nm.push(x); });
   var b1 = el('div'); b1.appendChild(el('b', '', 'Modellenmeyen: ')); b1.appendChild(document.createTextNode(nm.join(', ')));
   band.appendChild(b1);
@@ -777,7 +809,16 @@ function setup() {
   var codes = VEH.map(function (v, i) { return vehCode[i] + ' = ' + vehLabel(i); });
   if (codes.length && codes.length <= 8) item(null, 'Araç kodları: ' + codes.join(', '));
   else if (codes.length) item(null, 'Araç kodu = tipin baş harfi + sıra (tam ad: üzerine gelin veya tıklayın)');
-  item(null, 'Yüklü araç dolu, boşta araç içi boş · kesik halka: çıkışı veya aracı bekliyor');
+  function moveMark(isEmpty) { /* lejant simgesi: sahnedeki araçla aynı çizim dili */
+    var m = el('canvas'); m.width = 56; m.height = 28; m.style.width = '28px'; m.style.height = '14px';
+    var g = m.getContext('2d'); g.scale(2, 2); g.lineWidth = 1.5; g.strokeStyle = TH.carbon;
+    if (isEmpty) { g.setLineDash([3, 2]); g.beginPath(); g.moveTo(0, 7); g.lineTo(13, 7); g.stroke(); }
+    g.fillStyle = isEmpty ? TH.white : TH.carbon; g.fillRect(14, 2, 13, 10); g.strokeRect(14, 2, 13, 10);
+    return m;
+  }
+  item(moveMark(false), 'Yüklü seyir');
+  if (M.empty_travel) item(moveMark(true), 'Boş seyir');
+  item(null, 'Boşta araç: içi boş, düz kenar · kesik halka: çıkışı veya aracı bekliyor');
   buildPanel();
   $('play').addEventListener('click', function () { setPlaying(!playing); });
   $('scrub').addEventListener('input', function (e) { seek(+e.target.value); });
@@ -831,7 +872,7 @@ window.__twin = {
       moving: cur.mov.length, stations: sts,
       labels: ST.map(function (s, i) { var L = stLabels[i]; return { name: s.name, lines: L.lines.slice(), size: L.size, cut: L.cut }; }),
       vehicleCodes: vehCode.slice(),
-      vehicles: cur.veh.map(function (o) { return { id: VEH[o.v].id, type: VEH[o.v].type, x: o.x, y: o.y, kind: o.kind, active: o.active, park: o.park, jump: o.jump, ent: o.ent }; })
+      vehicles: cur.veh.map(function (o) { return { id: VEH[o.v].id, type: VEH[o.v].type, x: o.x, y: o.y, kind: o.kind, active: o.active, park: o.park, jump: o.jump, ent: o.ent, status: o.park ? 'konum modellenmedi' : vehState(o) }; })
     };
   }
 };

@@ -10,7 +10,8 @@ import pytest
 
 from backend import theme
 from backend.demo.demo_factory import build_demo_project
-from backend.schemas import EventType, ResourceConfig, VehicleType
+from backend.routing.engine import EmptyRouter
+from backend.schemas import EventType, ResourceConfig, Route, VehicleType
 from backend.services import compute_flow
 from backend.simulation import engine
 from backend.simulation.engine import run_simulation
@@ -21,8 +22,12 @@ from backend.twin.schema import (
     SEG_QUEUE,
     SEG_TRAVEL,
     SEG_UNLOAD,
+    SEG_VEH_WAIT,
+    VSEG_EMPTY,
     VSEG_IDLE,
     VSEG_LOAD,
+    VSEG_TRAVEL,
+    VSEG_UNLOAD,
     VSEG_WORK,
 )
 
@@ -40,6 +45,15 @@ def demo():
     routes, sim = _run(p)
     data = build_twin_data(p.layout, routes, sim, products=p.products)
     return p, routes, sim, data
+
+
+@pytest.fixture(scope="module")
+def legacy():
+    """Boş seyir modellenmeyen koşu (eski davranış)."""
+    p = build_demo_project()
+    p.sim_config.empty_travel = False
+    routes, sim = _run(p)
+    return p, routes, sim, build_twin_data(p.layout, routes, sim, products=p.products)
 
 
 @pytest.fixture
@@ -246,9 +260,8 @@ def test_vehicles_listed_and_no_overlap(demo):
     assert VSEG_IDLE in d.vsegs.kind
 
 
-def test_jump_and_teleport_count(demo):
-    _, _, sim, d = demo
-    # olay logundan bağımsız beklenen ışınlanma: araç başına görev başlangıç/bitiş istasyonu
+def _expected_jumps(sim) -> int:
+    """Olay logundan bağımsız beklenen ışınlanma: araç başına görev başlangıç/bitiş istasyonu."""
     seq = defaultdict(list)
     for ev in sim.events:
         if ev.type == ET.TRANSPORT_STARTED:
@@ -259,6 +272,10 @@ def test_jump_and_teleport_count(demo):
             seq[ev.resource_id].append(("s", ev.station_id))
         elif ev.type == ET.PROCESS_FINISHED and ev.resource_id:
             seq[ev.resource_id].append(("e", ev.station_id))
+        elif ev.type == ET.EMPTY_TRAVEL_STARTED:
+            seq[ev.resource_id].append(("s", ev.from_id))
+        elif ev.type == ET.EMPTY_TRAVEL_COMPLETED:
+            seq[ev.resource_id].append(("e", ev.to_id))
     expected = 0
     for items in seq.values():
         last = None
@@ -268,7 +285,18 @@ def test_jump_and_teleport_count(demo):
                     expected += 1
             else:
                 last = st
+    return expected
+
+
+def test_jump_and_teleport_count_without_empty_travel(legacy):
+    _, _, sim, d = legacy
+    expected = _expected_jumps(sim)
     assert expected > 0
+    assert d.meta.empty_travel is False and d.meta.empty_travel_m == 0.0
+    assert VSEG_EMPTY not in d.vsegs.kind and all(p.leg == "loaded" for p in d.scene.paths)
+    assert "empty_travel_m" not in d.consistency
+    assert "boş seyir" in d.meta.not_modelled
+    assert all(it.ok is True for it in d.consistency.values()), d.consistency
     assert d.meta.teleport_count == expected
     assert sum(d.vsegs.jump) == expected
     assert any("Modellenmeyen boş seyir" in n and str(expected) in n for n in d.meta.notes)
@@ -292,7 +320,9 @@ def test_jump_and_teleport_count(demo):
 def test_not_modelled_and_meta(demo):
     _, _, sim, d = demo
     assert d.meta.not_modelled == sim.not_modelled
-    assert "boş seyir" in " ".join(d.meta.not_modelled)
+    assert "boş seyir" not in " ".join(d.meta.not_modelled)
+    assert d.meta.empty_travel is True
+    assert d.meta.empty_travel_m == pytest.approx(sim.kpis.empty_travel_distance_m, abs=0.01)
     assert d.meta.bottleneck_station_id == sim.bottleneck_station_id
     assert d.meta.t_end == sim.config.duration_s and d.meta.truncated is False
     assert d.meta.replications == 1 and d.meta.scenario_label == "Mevcut"
@@ -437,3 +467,188 @@ def test_precondition_errors(demo):
     bad = [r.model_copy(update={"reachable": False}) for r in routes.routes]
     with pytest.raises(ValueError, match="ulaşılamaz"):
         build_twin_data(p.layout, routes.model_copy(update={"routes": bad}), sim)
+
+
+# ------------------------------------------------------------------ boş seyir
+def _empty_pairs(sim):
+    """Olay logundan (parti, başlangıç, bitiş, mesafe, araç kimliği, leg) listesi."""
+    open_, out = {}, []
+    for ev in sim.events:
+        if ev.type == ET.EMPTY_TRAVEL_STARTED:
+            open_[ev.entity_id] = ev
+        elif ev.type == ET.EMPTY_TRAVEL_COMPLETED:
+            a = open_.pop(ev.entity_id)
+            out.append((ev.entity_id, a.t, ev.t, ev.distance_m, ev.resource_id,
+                        "work" if ev.station_id else "pickup"))
+    return out
+
+
+def _by_vehicle(d):
+    per = defaultdict(list)
+    for i in range(len(d.vsegs.kind)):
+        per[d.vsegs.veh[i]].append(i)
+    return per
+
+
+def _ends(d, i):
+    """Araç segmentinin (başlangıç, bitiş) noktası; park tepsisi -> None."""
+    k, ref = d.vsegs.kind[i], d.vsegs.ref[i]
+    if k in (VSEG_TRAVEL, VSEG_EMPTY):
+        return d.scene.paths[ref].pts[0], d.scene.paths[ref].pts[-1]
+    if k in (VSEG_LOAD, VSEG_UNLOAD):
+        p = d.scene.paths[ref].pts[0 if k == VSEG_LOAD else -1]
+        return p, p
+    if ref < 0:
+        return None
+    return d.scene.stations[ref].inp, d.scene.stations[ref].inp
+
+
+def _assert_continuous(d):
+    terminals = [(s.inp, s.out) for s in d.scene.stations]
+    for rows in _by_vehicle(d).values():
+        for a, b in zip(rows, rows[1:], strict=False):
+            ea, eb = _ends(d, a), _ends(d, b)
+            if ea is None or eb is None:
+                continue
+            p, q = ea[1], eb[0]
+            same_station = any(p in t and q in t for t in terminals)   # yalnız giriş/çıkış farkı
+            assert math.dist(p, q) < 1e-6 or same_station, (d.vsegs.t0[b], d.vsegs.kind[a], d.vsegs.kind[b], p, q)
+
+
+def test_empty_travel_removes_teleports(demo):
+    _, _, sim, d = demo
+    assert _expected_jumps(sim) == 0
+    assert d.meta.teleport_count == 0 and sum(d.vsegs.jump) == 0
+    assert not any("ışınlanma" in n for n in d.meta.notes)
+    _assert_continuous(d)
+
+
+def test_empty_segments_match_events_and_speed(demo, exact):
+    p, routes, sim, _ = demo
+    d = build_twin_data(p.layout, routes, sim, products=p.products)
+    pairs = _empty_pairs(sim)
+    assert {x[5] for x in pairs} == {"pickup", "work"}
+    rows = [i for i, k in enumerate(d.vsegs.kind) if k == VSEG_EMPTY]
+    speed = {rc.vehicle.value: rc.speed_mps for rc in sim.config.resources}
+    seen = {(d.vehicles[d.vsegs.veh[i]].id, round(d.vsegs.t0[i], 6)): i for i in rows}
+    for ent, t0, t1, dist, rid, leg in pairs:
+        i = seen.pop((rid, round(t0, 6)))
+        path = d.scene.paths[d.vsegs.ref[i]]
+        v = speed[d.vehicles[d.vsegs.veh[i]].type]
+        assert abs(d.vsegs.t1[i] - t1) < 1e-6 and d.entities.id[d.vsegs.ent[i]] == ent
+        assert path.leg == leg and abs(path.len - dist) < 1e-3
+        assert abs(path.len / (d.vsegs.t1[i] - d.vsegs.t0[i]) - v) < 1e-3
+    assert len(rows) - len(pairs) == len(seen) <= len(d.vehicles)    # artan yalnız yarım kalanlar
+
+
+def test_empty_travel_keeps_entity_segments_and_positions(demo):
+    _, _, _, d = demo
+    i = next(i for i, k in enumerate(d.vsegs.kind) if k == VSEG_EMPTY and d.vsegs.t1[i] - d.vsegs.t0[i] > 2)
+    t = (d.vsegs.t0[i] + d.vsegs.t1[i]) / 2
+    pos = position_at(d, t)
+    assert d.vsegs.ent[i] not in pos["entities"]      # parti taşınmıyor, bekliyor
+    path = d.scene.paths[d.vsegs.ref[i]]
+    assert _dist_to_polyline(pos["vehicles"][d.vsegs.veh[i]], path.pts) < 1e-6
+    waiting = [j for j in range(len(d.segs.kind))
+               if d.segs.ent[j] == d.vsegs.ent[i] and d.segs.t0[j] <= t < d.segs.t1[j]]
+    assert [d.segs.kind[j] for j in waiting] == [SEG_VEH_WAIT if path.leg == "pickup" else SEG_QUEUE]
+
+
+def test_empty_distance_and_busy_consistency_with_warmup(demo):
+    _, _, sim, d = demo
+    for key in ("empty_travel_m", "busy_s_operator", "busy_s_forklift"):
+        assert d.consistency[key].ok is True, (key, d.consistency[key])
+    assert d.consistency["empty_travel_m"].sim == sim.kpis.empty_travel_distance_m > 0
+    p = build_demo_project()
+    p.sim_config.warmup_s = 3600.0
+    routes, warm = _run(p)
+    dw = build_twin_data(p.layout, routes, warm, products=p.products)
+    assert dw.consistency["empty_travel_m"].ok is True
+    assert dw.consistency["empty_travel_m"].sim < d.consistency["empty_travel_m"].sim
+
+
+def _cut_case(sim, start_type, done_type):
+    """Yeterince uzun, tamamlanmış bir seyrin (başlangıç olayı, süre)."""
+    open_ = {}
+    for ev in sim.events:
+        if ev.type == start_type:
+            open_[ev.entity_id] = ev
+        elif ev.type == done_type:
+            a = open_.pop(ev.entity_id)
+            if ev.t - a.t > 12:
+                return a, ev.t - a.t
+    raise AssertionError("uygun seyir yok")
+
+
+def test_unfinished_empty_travel_keeps_speed(demo):
+    p, routes, sim, _ = demo
+    ev, dur = _cut_case(sim, ET.EMPTY_TRAVEL_STARTED, ET.EMPTY_TRAVEL_COMPLETED)
+    cut = ev.t + dur / 2
+    p2 = build_demo_project()
+    p2.sim_config.duration_s = cut                 # gerçek koşu yarıda biter
+    r2, sim2 = _run(p2)
+    for d in (build_twin_data(p2.layout, r2, sim2, products=p2.products),
+              build_twin_data(p.layout, routes, sim, window_s=cut, products=p.products)):
+        veh = [v.id for v in d.vehicles].index(ev.resource_id)
+        i = _by_vehicle(d)[veh][-1]
+        path = d.scene.paths[d.vsegs.ref[i]]
+        assert d.vsegs.kind[i] == VSEG_EMPTY and d.vsegs.t1[i] == d.meta.t_end
+        assert path.len == pytest.approx(ev.distance_m / 2, abs=0.05)
+        full = next(x for x in sim.empty_routes if (x.from_id, x.to_id, x.vehicle, x.leg)
+                    == (ev.from_id, ev.to_id, ev.vehicle, path.leg))
+        assert math.dist(path.pts[-1], full.points[-1].as_tuple()) > 1.0     # hedefe varmış gibi görünmez
+        if d.consistency["empty_travel_m"].ok is not None:
+            assert all(it.ok is True for it in d.consistency.values()), d.consistency
+
+
+def test_unfinished_loaded_travel_keeps_speed(demo):
+    p, routes, sim, _ = demo
+    ev, dur = _cut_case(sim, ET.TRANSPORT_STARTED, ET.TRANSPORT_COMPLETED)
+    rc = next(r for r in sim.config.resources if r.vehicle == ev.vehicle)
+    cut = ev.t + rc.load_time_s + (dur - rc.load_time_s - rc.unload_time_s) / 2
+    d = build_twin_data(p.layout, routes, sim, window_s=cut, products=p.products)
+    veh = [v.id for v in d.vehicles].index(ev.resource_id)
+    i = _by_vehicle(d)[veh][-1]
+    path = d.scene.paths[d.vsegs.ref[i]]
+    assert d.vsegs.kind[i] == VSEG_TRAVEL and path.len == pytest.approx(ev.distance_m / 2, abs=0.05)
+    assert path.len / (d.vsegs.t1[i] - d.vsegs.t0[i]) == pytest.approx(rc.speed_mps, rel=0.01)
+    ent = [j for j in range(len(d.segs.kind)) if d.segs.kind[j] == SEG_TRAVEL and d.segs.veh[j] == veh][-1]
+    assert d.segs.ref[ent] == d.vsegs.ref[i]        # parti de aynı kırpılmış yolda
+
+
+def test_no_return_route_is_not_invented(monkeypatch):
+    real_route = EmptyRouter.route
+    blocked: list[tuple[str, str]] = []
+
+    def route(self, a, b, v, leg):
+        if v == VehicleType.FORKLIFT:
+            blocked.append((a, b))
+            return Route(from_id=a, to_id=b, vehicle=v, points=[], distance_m=0.0, reachable=False, leg=leg)
+        return real_route(self, a, b, v, leg)
+
+    monkeypatch.setattr(EmptyRouter, "route", route)
+    p = build_demo_project()
+    routes, sim = _run(p)
+    d = build_twin_data(p.layout, routes, sim, products=p.products)
+    assert blocked and d.meta.empty_travel is True
+    assert d.meta.teleport_count == _expected_jumps(sim) == sum(d.vsegs.jump) > 0
+    fork = [v.id for v in d.vehicles].index("forklift-1")
+    assert all(d.vsegs.kind[i] != VSEG_EMPTY for i in _by_vehicle(d)[fork])
+    assert any(n.startswith("Boş dönüş rotası yok") for n in d.meta.notes)
+    assert any(n.startswith("Boş dönüş rotası bulunamadı") for n in d.meta.notes)
+    assert all(it.ok is True for it in d.consistency.values()), d.consistency
+
+
+def test_old_record_without_empty_events(legacy):
+    """Eski kayıt: config'te empty_travel alanı yok (varsayılan True görünür), olay ve mesafe yok."""
+    p, routes, sim, expected = legacy
+    old = sim.model_copy(update={"config": sim.config.model_copy(update={"empty_travel": True})})
+    d = build_twin_data(p.layout, routes, old, products=p.products)
+    assert d.meta.empty_travel is False and d.meta.teleport_count == expected.meta.teleport_count > 0
+    assert any("Modellenmeyen boş seyir" in n for n in d.meta.notes)
+
+
+def test_empty_event_without_route_is_an_error(demo):
+    p, routes, sim, _ = demo
+    with pytest.raises(ValueError, match="Boş seyir rotası yok"):
+        build_twin_data(p.layout, routes, sim.model_copy(update={"empty_routes": []}), products=p.products)
