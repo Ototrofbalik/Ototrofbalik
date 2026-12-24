@@ -173,8 +173,8 @@ def test_run_simulation_button_persists_real_run(app):
     _demo(app)
     _top(app, "top_sim")
     runs = services.list_simulation_runs("demo-project")
-    assert len(runs) == 1 and runs[0]["seed"] == 42 and runs[0]["throughput_per_hour"] == pytest.approx(7.75)
-    assert any("verim 7.75" in s.value for s in app.success)
+    assert len(runs) == 1 and runs[0]["seed"] == 42 and runs[0]["throughput_per_hour"] == pytest.approx(5.25)     # boş seyir modelli motor
+    assert any("verim 5.25" in s.value for s in app.success)
 
 
 def test_sim_form_uses_form_parameters(app):
@@ -188,6 +188,17 @@ def test_sim_form_uses_form_parameters(app):
     assert run["seed"] == 5
     sim = services.get_latest_sim("demo-project")
     assert sim.config.duration_s == 7200 and sim.seed == 5
+
+
+def test_scenario_button_runs_and_persists_real_experiment(app):
+    _demo(app)
+    _page(app, "Scenario Comparison")
+    app.number_input(key="sc_reps").set_value(2)
+    assert services.get_latest_scenario_experiment("demo-project") is None
+    _btn(app, label="Senaryoları çalıştır").click().run()
+    assert not app.exception and not app.error
+    _, exp = services.get_latest_scenario_experiment("demo-project")
+    assert exp.config.replications == 2 and exp.outcomes and all(o.sim.replication_kpis for o in exp.outcomes)
 
 
 def test_suggested_actions_buttons(app):

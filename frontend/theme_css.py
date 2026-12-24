@@ -113,6 +113,9 @@ input::placeholder, textarea::placeholder {{color: {t.FOG};}}
 [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) p {{color: {t.ALERT};}}
 [data-testid="stMetric"] {{background: transparent; border: none; box-shadow: none; padding: 0;}}
 [data-testid="stDataFrame"], [data-testid="stTable"] {{box-shadow: none;}}
+/* senaryo tablosu: dar ekranda sözcük sözcük kırılmasın, tablo yatay kaysın */
+.st-key-sc_table td:nth-child(1) {{min-width: 170px;}}
+.st-key-sc_table td:nth-child(3) {{min-width: 170px;}}
 
 /* ---- asistan paneli: geniş ekranda görünür kalır, dar ekranda içeriğin üstüne gelir ---- */
 [data-testid="stColumn"]:has(.st-key-assistant) {{position: sticky; top: {NAV_HEIGHT_PX}px; align-self: flex-start;

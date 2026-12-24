@@ -6,6 +6,8 @@ Optimizasyon sonucu elle yazılmış sayılarla değil, gerçek compute_routes/r
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
@@ -24,9 +26,11 @@ from backend.schemas import (
     LayoutAlternative,
     OptimizationConfig,
     OptimizationResult,
+    ScenarioExperimentConfig,
     SimResult,
 )
 from backend.simulation.engine import run_simulation
+from backend.simulation.experiments import run_scenario_experiment, suggest_scenarios
 
 
 def _eval(project, layout):
@@ -285,3 +289,71 @@ def test_no_hardcoded_colors_outside_theme():
                          r"|[\"'](?:white|black|red|green|blue|gray|grey|Blues|Oranges|Purples|YlOrRd)[\"']")
     found = [(f.name, m.group()) for f in files for m in literal.finditer(f.read_text(encoding="utf-8"))]
     assert not found, found
+
+
+# --------------------------------------------------------------------------- kaynak senaryoları (10. bölüm alt başlığı)
+@pytest.fixture(scope="module")
+def experiment(project, baseline):
+    cfg = ScenarioExperimentConfig(scenarios=suggest_scenarios(project, baseline["sim"]))
+    return run_scenario_experiment(project, baseline["routes"], cfg)
+
+
+def _block(ctx):
+    return next(s["sub"] for s in ctx["sections"] if s["id"] == "scenario_comparison")
+
+
+def test_without_experiment_report_says_not_run(project, baseline, tmp_path):
+    ctx = builder.build_report_context(project, baseline["sim"], None)
+    block = _block(ctx)
+    assert block["paragraphs"] == [builder.NO_EXPERIMENT] and not block["tables"] and not block["figures"]
+    assert "scenarios" not in ctx["_figures"]
+    html = builder.export_html(ctx, tmp_path).read_text(encoding="utf-8")
+    assert "Kaynak senaryoları" in html and "deneyi çalıştırılmadı" in html
+    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Kaynak Senaryoları"]
+    cells = [c.value for r in ws.iter_rows() for c in r if c.value is not None]
+    assert builder.NO_EXPERIMENT in cells and not any(isinstance(c, float) for c in cells)
+
+
+def test_experiment_of_another_layout_is_not_shown(project, baseline, experiment):
+    other = experiment.model_copy(update={"layout_id": "baska"})
+    ctx = builder.build_report_context(project, baseline["sim"], None, experiment=other)
+    assert _block(ctx)["paragraphs"] == [builder.NO_EXPERIMENT]
+
+
+def test_experiment_in_all_formats_matches_source(project, baseline, experiment, tmp_path):
+    ctx = builder.build_report_context(project, baseline["sim"], None, experiment=experiment)
+    assert [s["no"] for s in ctx["sections"]] == list(range(1, 15))
+    block = _block(ctx)
+    assert block["bullets"] == experiment.findings and block["notes"] == experiment.notes
+    html = builder.export_html(ctx, tmp_path).read_text(encoding="utf-8")
+    assert html.count("<section") == 14 and 'id="resource_scenarios"' in html
+    for o in experiment.outcomes:
+        assert o.scenario.name in html
+    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Kaynak Senaryoları"]
+    rows = {r[0]: r for r in ws.iter_rows(values_only=True) if r and r[0]}
+    for o in experiment.outcomes:
+        d, row = o.delta("throughput_per_hour"), rows[o.scenario.name]
+        assert row[1:5] == pytest.approx((o.kpis.throughput_per_hour, d.mean, d.lo, d.hi))
+        assert (row[5] == "belirsiz") is (not d.significant)
+    assert len(ws._images) == 1
+    pdf = builder.export_pdf(ctx, tmp_path)
+    assert pdf.read_bytes().startswith(b"%PDF")
+    if shutil.which("pdftotext"):
+        text = subprocess.run(["pdftotext", "-layout", str(pdf), "-"], capture_output=True, text=True,
+                              check=True).stdout
+        assert "Kaynak senaryoları" in text and "Senaryo sonuçları" in text
+        for o in experiment.outcomes:
+            assert o.scenario.name in text
+    assert any(p.name.startswith("kaynak_senaryolari") for p in builder.export_png(ctx, tmp_path))
+
+
+def test_loaded_and_empty_travel_are_separated(project, baseline):
+    ctx = builder.build_report_context(project, baseline["sim"], None)
+    assert "yüklü mesafe (m)" in _table(ctx, "resource_stats")["columns"]
+    k = baseline["sim"].kpis
+    text = " ".join(b for s in ctx["sections"] for b in s["bullets"])
+    assert f"boş seyir {k.empty_travel_distance_m:.0f} m" in text
+    cfg = project.sim_config.model_copy(update={"empty_travel": False})
+    off = builder.build_report_context(project, run_simulation(project, baseline["routes"], cfg), None)
+    assert _by_internal(off, "kpis")["empty_travel_distance_m"][1] == "modellenmedi"
+    assert all(r[4] == "modellenmedi" for r in _table(off, "resource_stats")["rows"])

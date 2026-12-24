@@ -1,0 +1,174 @@
+"""Kaynak senaryoları arayüzü (AppTest): düğme gerçek deney koşar ve kaydeder; ekrandaki sayılar deneyle birebirdir."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from backend import services
+from backend.database.session import configure_database
+from backend.reporting import builder
+from frontend import state as fstate
+
+APP = str(Path(__file__).resolve().parent.parent / "frontend" / "streamlit_app.py")
+PID = "demo-project"
+
+
+@pytest.fixture()
+def app(tmp_path, monkeypatch):
+    configure_database(f"sqlite:///{tmp_path / 'ui.db'}")
+    monkeypatch.setattr(fstate, "REPORT_DIR", tmp_path / "reports")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    at = AppTest.from_file(APP, default_timeout=180)
+    at.run()
+    _click(at, "top_demo")
+    _page(at, "Scenario Comparison")
+    return at
+
+
+def _click(at, key=None, label=None):
+    next(b for b in at.button if (key and b.key == key) or (label and b.label == label)).click().run()
+    assert not at.exception, [e.value for e in at.exception]
+
+
+def _page(at, name):
+    at.radio(key="page").set_value(name).run()
+    assert not at.exception, [e.value for e in at.exception]
+
+
+def _run(at):
+    _click(at, label="Senaryoları çalıştır")
+
+
+def _latest():
+    return services.get_latest_scenario_experiment(PID)
+
+
+def _rows(at) -> list[list[str]]:
+    frame = at.table[0].value
+    assert list(frame.columns) == builder.SCENARIO_COLUMNS
+    return frame.values.tolist()
+
+
+def _text(at) -> str:
+    return "\n".join([m.value for m in at.markdown] + [c.value for c in at.caption])
+
+
+def test_runs_without_any_simulation_and_persists(app):
+    assert services.list_simulation_runs(PID) == [] and _latest() is None
+    picks = [c for c in app.checkbox if c.key.startswith("sc_pick_")]
+    assert picks and all(c.value for c in picks)                              # öneriler işaretli gelir
+    assert [b.label for b in app.button if b.label.startswith("Senaryo")] == ["Senaryoları çalıştır"]
+    assert "henüz senaryo sonucu yok" in _text(app) and not app.table
+    _run(app)
+    assert not app.error
+    exp_id, exp = _latest()
+    assert exp.config.replications == 20 and len(exp.outcomes) == len(picks)
+    assert services.list_simulation_runs(PID) == []                           # son simülasyon etkilenmez
+    assert app.table and app.get("plotly_chart")
+    _page(app, "Dashboard")
+    _page(app, "Scenario Comparison")                                         # sayfaya dönünce son deney görünür
+    assert _latest()[0] == exp_id and app.table
+
+
+def test_shown_numbers_equal_experiment_and_unclear_is_not_judged(app):
+    _click(app, "top_sim")
+    _run(app)
+    exp = _latest()[1]
+    rows = _rows(app)
+    assert rows == builder.scenario_rows(exp, services.get_layout(PID))
+    by_name = {r[0]: r for r in rows}
+    assert by_name["Mevcut durum"][1] == f"{exp.baseline.kpis.throughput_per_hour:.2f}".replace(".", ",")
+    names = {w.id: w.name for w in services.get_layout(PID).workstations}
+    for o in exp.outcomes:
+        row = by_name[o.scenario.name]
+        d = o.delta("throughput_per_hour")
+        assert row[1] == f"{o.kpis.throughput_per_hour:.2f}".replace(".", ",")
+        assert f"{d.mean:+.2f}".replace(".", ",") in row[2]
+        assert row[2].startswith("belirsiz") is (not d.significant)
+        assert (row[3] == "belirsiz") is (not o.delta("avg_cycle_time_s").significant)
+        assert (row[4] == "belirsiz") is (not o.delta("avg_wip").significant)
+        assert row[6] == names[o.sim.bottleneck_station_id]
+    unclear = by_name["+1 forklift"]
+    assert unclear[2].startswith("belirsiz") and unclear[3] == unclear[4] == "belirsiz"
+    shown = _text(app)
+    for sentence in [*exp.findings, *exp.notes]:
+        assert sentence in shown
+
+
+def test_custom_scenario_joins_run_without_extra_button(app):
+    for c in [c for c in app.checkbox if c.key.startswith("sc_pick_")]:
+        c.uncheck()
+    app.number_input(key=f"sc_delta_{PID}_operator").set_value(1)
+    app.number_input(key=f"sc_delta_{PID}_forklift").set_value(1)
+    app.number_input(key="sc_reps").set_value(3)
+    _run(app)
+    assert not app.error
+    exp = _latest()[1]
+    assert [o.scenario.name for o in exp.outcomes] == ["+1 operatör, +1 forklift"]
+    assert exp.config.replications == 3 and [r[0] for r in _rows(app)][1:] == ["+1 operatör, +1 forklift"]
+
+
+def test_custom_duplicate_of_suggestion_runs_once(app):
+    app.number_input(key=f"sc_delta_{PID}_operator").set_value(1)
+    app.number_input(key="sc_reps").set_value(2)
+    _run(app)
+    names = [o.scenario.name for o in _latest()[1].outcomes]
+    assert names.count("+1 operatör") == 1
+
+
+def test_errors_are_plain_turkish_and_nothing_is_saved(app):
+    machines = f"sc_machines_{PID}"
+    app.number_input(key=machines).set_value(1)
+    _run(app)
+    assert [e.value for e in app.error] == ["Makine adedi farkı girdiniz; istasyonu da seçin."]
+    app.selectbox(key=f"sc_station_{PID}_{services.get_layout(PID).id}").set_value("drill")
+    app.number_input(key=machines).set_value(-1)
+    _run(app)
+    assert len(app.error) == 1 and "makine adedi 0 olamaz" in app.error[0].value
+    assert "Error" not in app.error[0].value                                  # sınıf adı gösterilmez
+    for c in [c for c in app.checkbox if c.key.startswith("sc_pick_")]:
+        c.uncheck()
+    app.number_input(key=machines).set_value(0)
+    _run(app)
+    assert "En az bir senaryo" in app.error[0].value
+    assert _latest() is None
+
+
+def test_result_belongs_to_active_layout_only(app):
+    app.number_input(key="sc_reps").set_value(2)
+    _run(app)
+    layout = services.get_layout(PID)
+    services.save_layout_version(PID, layout.model_copy(update={"id": "other-v2", "name": "Diğer"}))
+    app.run()
+    assert not app.table and "henüz senaryo sonucu yok" in _text(app)
+
+
+def test_simulation_page_empty_travel(app):
+    _page(app, "Simulation")
+    assert app.checkbox(key="sim_empty").value is True
+    _click(app, label="Simülasyonu çalıştır")
+    k = services.get_latest_sim(PID).kpis
+    metrics = {m.label: m.value for m in app.metric}
+    total = k.total_travel_distance_m + k.empty_travel_distance_m
+    assert metrics["Boş seyir (m)"] == f"{k.empty_travel_distance_m:.0f}" and k.empty_travel_distance_m > 0
+    assert metrics["Boş seyir payı (%)"] == f"{k.empty_travel_distance_m / total * 100:.1f}"
+    app.checkbox(key="sim_empty").uncheck()
+    _click(app, label="Simülasyonu çalıştır")
+    assert services.get_latest_sim(PID).config.empty_travel is False
+    assert not any(m.label.startswith("Boş seyir") for m in app.metric)        # modellenmediyse gösterilmez
+    assert any("boş seyir" in i.value for i in app.info)
+
+
+def test_export_button_includes_latest_experiment(app):
+    app.number_input(key="sc_reps").set_value(2)
+    _run(app)
+    _click(app, "top_sim")
+    _page(app, "Reports")
+    app.multiselect(key="rep_fmt").set_value(["HTML"])
+    _click(app, "rep_go")
+    assert not app.error
+    row = next(r for r in services.list_reports(PID) if r["kind"] == "html")
+    html = Path(row["path"]).read_text(encoding="utf-8")
+    assert _latest()[1].findings[0] in html and "deneyi çalıştırılmadı" not in html

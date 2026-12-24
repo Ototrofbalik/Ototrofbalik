@@ -14,7 +14,8 @@ TEMPLATE_DIR = Path(__file__).parent / "templates"
 # Genişlik küçük tutulur: A4/HTML'e ölçeklenince figür yazıları okunur kalır (yükseklik None: figür belirler).
 FIG_SIZES = {"before_after": (700, None), "layout_current": (800, None), "layout_proposed": (800, None),
              "spaghetti_current": (800, None), "heatmap_current": (800, None), "kpi_deltas": (900, None), "heatmap_util": (900, None),
-             "heatmap_queue": (900, None), "heatmap_from_to": (900, None), "heatmap_compare": (900, None)}
+             "heatmap_queue": (900, None), "heatmap_from_to": (900, None), "heatmap_compare": (900, None),
+             "scenarios": (800, None)}
 DEFAULT_FIG_SIZE = (1000, 650)
 
 
@@ -53,13 +54,18 @@ def _out_name(ctx: dict, ext: str) -> str:
     return f"report_{ctx['project_id']}.{ext}"
 
 
+def _units(ctx: dict) -> list[dict]:
+    """Bölümler ve alt başlıkları (10. bölümdeki "Kaynak senaryoları") çıktı sırasıyla."""
+    return [u for s in ctx["sections"] for u in (s, s.get("sub")) if u]
+
+
 # --------------------------------------------------------------------------- HTML
 def export_html(ctx: dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=select_autoescape(["html", "j2"]))
     env.filters["fmt"] = fmt
     env.tests["warning"] = is_warning
-    used = {k for s in ctx["sections"] for k in s["figures"]}
+    used = {k for s in _units(ctx) for k in s["figures"]}
     figs = {k: {"caption": ctx["_figures"][k]["caption"],
                 "b64": base64.b64encode(figure_png(ctx, k)).decode("ascii")} for k in used}
     html = env.get_template("report.html.j2").render(ctx=ctx, figs=figs, theme=theme)
@@ -127,6 +133,7 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
     cellh = ParagraphStyle("cellh", parent=cell, textColor=pewter)
     h1 = ParagraphStyle("h1", fontName=reg, fontSize=20, leading=25, spaceAfter=10, textColor=carbon)
     h2 = ParagraphStyle("h2", fontName=reg, fontSize=14, leading=18, spaceBefore=18, spaceAfter=8, textColor=carbon)
+    h3 = ParagraphStyle("h3", parent=h2, fontSize=12, leading=16, spaceBefore=14, spaceAfter=6)
     cap = ParagraphStyle("cap", fontName=reg, fontSize=9, leading=12, spaceBefore=10, spaceAfter=3, textColor=carbon)
     label = ParagraphStyle("label", parent=body, textColor=carbon, fontSize=10, leading=14)
     warn = ParagraphStyle("warn", parent=body, textColor=colors.HexColor(theme.ALERT))
@@ -153,9 +160,10 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
     def height(flowables: list[Any]) -> float:
         return sum(f.wrap(avail_w, frame_h)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flowables)
 
-    for s in ctx["sections"]:
+    for s in _units(ctx):
         # blocks[0] bölüm başlığı + metin; sonrakiler tablo/figür grupları
-        head: list[Any] = [Paragraph(escape(f"{s['no']}. {s['title']}"), h2)]
+        head: list[Any] = [Paragraph(escape(f"{s['no']}. {s['title']}"), h2) if "no" in s
+                           else Paragraph(escape(s["title"]), h3)]
         head += [para(p) for p in s["paragraphs"]]
         head += [para(b, "• ") for b in s["bullets"]]
         blocks: list[list[Any]] = []
@@ -168,6 +176,7 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
                                      ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                                      ("VALIGN", (0, 0), (-1, -1), "TOP")]))
             blocks.append([Paragraph(escape(t["caption"]), cap), tbl])
+        table_blocks = len(blocks)
         for key in s["figures"]:
             png = figure_png(ctx, key)
             w, h = PILImage.open(io.BytesIO(png)).size
@@ -182,6 +191,10 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
                                          Paragraph(escape(ctx["_figures"][key]["caption"]), cap)])])
             if tall:
                 tall_blocks.add(id(blocks[-1]))
+        if s.get("figures_first"):
+            blocks = blocks[table_blocks:] + blocks[:table_blocks]
+        if s.get("notes"):
+            blocks.append([Spacer(1, 8), *[para(n) for n in s["notes"]]])
         # Başlık sayfa sonunda, kısa tablo da iki sayfaya bölünmüş kalmasın: sığmıyorsa yeni sayfaya geçilir.
         for i, block in enumerate(blocks or [[]]):
             group = head + block if i == 0 else block
@@ -192,7 +205,7 @@ def export_pdf(ctx: dict, out_dir: Path) -> Path:
             if wanted == "dikey":
                 story += group
                 continue
-            if not block:
+            if not block or isinstance(block[-1], Paragraph):
                 need = height(group)
             elif isinstance(block[-1], KeepTogether):
                 img, caption = block[-1]._content
@@ -293,6 +306,7 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
     sheet("Olay Özeti", ["event_summary"])
     sheet("Alternatifler", ["alternatives", "moved"], note_from="proposed_layout")
     sheet("Karşılaştırma", ["comparison"], note_from="scenario_comparison")
+    _scenario_sheet(wb, ctx)
     sheet("Metodoloji", ["methodology"])
     _heatmap_sheets(wb, ctx)
     for ws in wb.worksheets:
@@ -300,6 +314,44 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
     path = out_dir / _out_name(ctx, "xlsx")
     wb.save(path)
     return path
+
+
+def _scenario_sheet(wb: Any, ctx: dict) -> None:
+    """Kaynak senaryoları: bulgular, sayısal tablo, notlar ve grafik; deney yoksa yalnız "çalıştırılmadı"."""
+    from openpyxl.drawing.image import Image as XLImage
+
+    block = next(u for u in _units(ctx) if u["id"] == "resource_scenarios")
+    ws = wb.create_sheet("Kaynak Senaryoları")
+    r = 1
+    if ctx["data_label"]:
+        ws.cell(row=r, column=1, value=ctx["data_label"])
+        r += 2
+    _caption(ws.cell(row=r, column=1, value=block["title"]))
+    r += 1
+    for text in block["paragraphs"] + block["bullets"]:
+        ws.cell(row=r, column=1, value=text)
+        r += 1
+    if not block["tables"]:
+        ws.column_dimensions["A"].width = 100
+        return
+    t = block["tables"][0]
+    columns, rows = t["xl"]
+    r = _write_table(ws, {"caption": t["caption"], "columns": columns, "rows": rows}, r + 1)
+    for row in ws.iter_rows(min_row=r - len(rows) - 1, max_row=r - 2, min_col=2, max_col=len(columns)):
+        for c in row:
+            if isinstance(c.value, float):
+                c.number_format = "0.00"
+    for text in block["notes"]:
+        ws.cell(row=r, column=1, value=text)
+        r += 1
+    for key in block["figures"]:
+        ws.add_image(XLImage(io.BytesIO(figure_png(ctx, key))), f"A{r + 1}")
+    # Uzun bulgu/not cümleleri ilk sütunu şişirmesin: genişlik yalnız tablodan.
+    from openpyxl.utils import get_column_letter
+
+    for j, head in enumerate(columns, start=1):
+        longest = max([len(str(head))] + [len(str(row[j - 1])) for row in rows if isinstance(row[j - 1], str)])
+        ws.column_dimensions[get_column_letter(j)].width = min(max(10, longest + 2), 60)
 
 
 def _grid_block(ws: Any, grid: Any, caption: str, row0: int, unit_hdr: str) -> int:
@@ -372,7 +424,7 @@ def export_png(ctx: dict, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     wanted = {"layout_current": "layout_current", "spaghetti_current": "spaghetti_current",
               "layout_proposed": "layout_proposed", "before_after": "before_after",
-              "heatmap_util": "heatmap_util", "heatmap_queue": "heatmap_queue",
+              "heatmap_util": "heatmap_util", "scenarios": "kaynak_senaryolari", "heatmap_queue": "heatmap_queue",
               "heatmap_from_to": "heatmap_from_to", "heatmap_compare": "heatmap_compare"}
     paths: list[Path] = []
     for key, stem in wanted.items():

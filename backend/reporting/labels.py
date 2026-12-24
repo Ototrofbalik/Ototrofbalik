@@ -15,6 +15,7 @@ _KIND = {
 _EVENT = {
     "entity_created": "Ürün oluşturuldu", "queue_entered": "Kuyruğa giriş", "process_started": "İşlem başladı",
     "process_finished": "İşlem bitti", "transport_requested": "Taşıma istendi",
+    "empty_travel_started": "Boş gidiş başladı", "empty_travel_completed": "Boş gidiş bitti",
     "transport_started": "Taşıma başladı", "transport_completed": "Taşıma tamamlandı",
     "entity_completed": "Ürün tamamlandı",
 }

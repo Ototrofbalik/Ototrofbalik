@@ -25,6 +25,7 @@ from backend.schemas import (  # noqa: E402
     RouteSet,
     SimResult,
 )
+from backend.simulation.engine import SimulationError  # noqa: E402
 
 REPORT_DIR = _ROOT / "data" / "generated_reports"
 PAGES = ["Dashboard", "Layout Designer", "Process Flow", "Spaghetti Analysis", "Simulation", "Digital Twin", "Optimization",
@@ -63,6 +64,8 @@ def load_ctx() -> Ctx:
 def explain_error(exc: BaseException) -> str:
     if isinstance(exc, services.ModuleNotReady):
         return f"{exc} (NotImplementedError: modül henüz yazılmadı; sonuç üretilmedi, sahte sonuç gösterilmez.)"
+    if isinstance(exc, (services.ServiceError, SimulationError)):
+        return str(exc)                      # mesaj zaten Türkçe; sınıf adı kullanıcıya bir şey söylemez
     if isinstance(exc, NotImplementedError):
         return f"Bu işlev henüz uygulanmadı: {exc}"
     return f"{type(exc).__name__}: {exc}"
@@ -118,7 +121,7 @@ def action_optimize(project_id: str) -> bool:
 
 
 def generate_report(project_id: str, formats: list[str], ai_text: str | None = None) -> bool:
-    """Son simülasyon + son optimizasyon ile raporu üretir ve services.save_report ile kaydeder."""
+    """Son simülasyon + son optimizasyon + son kaynak senaryosu deneyi ile raporu üretir ve services.save_report ile kaydeder."""
     from backend.reporting import builder
 
     project = services.get_project(project_id)
@@ -128,10 +131,12 @@ def generate_report(project_id: str, formats: list[str], ai_text: str | None = N
         return False
     latest = services.get_latest_optimization(project_id)
     opt = latest[1] if latest and latest[1].baseline_layout_id == project.layout.id else None
+    experiment = services.get_latest_scenario_experiment(project_id, project.layout.id)
     out = REPORT_DIR / project_id
     try:
         with st.spinner("Rapor hazırlanıyor..."):
-            ctx = builder.build_report_context(project, sim, opt, ai_text or None)
+            ctx = builder.build_report_context(project, sim, opt, ai_text or None,
+                                               experiment[1] if experiment else None)
             paths: list[Path] = []
             if "HTML" in formats:
                 paths.append(builder.export_html(ctx, out))
@@ -147,8 +152,10 @@ def generate_report(project_id: str, formats: list[str], ai_text: str | None = N
     for p in paths:
         services.save_report(project_id, p.suffix.lstrip("."), str(p), title=ctx["title"],
                              meta={"seed": sim.seed, "layout_id": project.layout.id,
-                                   "with_optimization": opt is not None})
-    notify(f"{len(paths)} rapor dosyası üretildi: {out}" + ("" if opt else " (optimizasyon sonucu yok; ilgili bölümler 'çalıştırılmadı' der)"))
+                                   "with_optimization": opt is not None,
+                                   "scenario_experiment_id": experiment[0] if experiment else None})
+    notify(f"{len(paths)} rapor dosyası üretildi: {out}" + ("" if opt else " (optimizasyon sonucu yok; ilgili bölümler 'çalıştırılmadı' der)")
+           + ("" if experiment else " (kaynak senaryosu deneyi yok; rapor 'çalıştırılmadı' der)"))
     return True
 
 
