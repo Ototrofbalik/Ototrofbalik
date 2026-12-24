@@ -30,6 +30,7 @@ Streamlit (frontend/)  ──HTTP──▶ FastAPI (backend/api) ─┐
 | layout.py | Facility, Workstation, Corridor, Obstacle, Layout, ValidationIssue/Report |
 | flow.py | Product, RouteStep, FlowEdge, Route, RouteSet, FromToCell, FlowMetrics |
 | simulation.py | SimConfig, ResourceConfig, CostConfig, EventRecord, SimKPIs, SimResult, CI |
+| scenario.py | ResourceScenario, ScenarioExperimentConfig, PairedDelta, ScenarioOutcome, ScenarioExperiment |
 | optimization.py | OptimizationConfig, LayoutAlternative, OptimizationResult, KpiDelta, ScenarioComparison |
 | project.py | Project (layout+products+flow+sim_config+cost) |
 | agent.py | ToolResult, PendingChange, ToolCallRecord, GeminiStatus, AgentReply |
@@ -45,6 +46,8 @@ Streamlit (frontend/)  ──HTTP──▶ FastAPI (backend/api) ─┐
 | derive_flow_edges, compute_routes, compute_flow_metrics | routing/engine.py | Layout&Routing |
 | spaghetti_figure, heatmap_figure, before_after_figure, layout_figure | spaghetti/chart.py | Layout&Routing |
 | run_simulation | simulation/engine.py | SimPy |
+| suggest_scenarios, run_scenario_experiment | simulation/experiments.py | Master |
+| EmptyRouter (boş seyir rotaları) | routing/engine.py | Layout&Routing |
 | analyze_bottlenecks, compare_results | analytics/bottleneck.py | SimPy |
 | optimize_layout | optimization/engine.py | Optimization |
 | build_report_context, export_html/pdf/excel/png | reporting/builder.py | Frontend&Reporting |
@@ -69,7 +72,7 @@ Her ajan ayrı **git worktree**'de çalışır (branch `agent/<ad>`); Master bir
 ## 5. Gemini Agent
 
 `user → GeminiClient(function calling) → ToolExecutor(validate args via Pydantic, max N call, task_id log) → services/domain → ToolResult → Gemini açıklaması`.
-- 18 tool adı master prompt §5 ile aynı. Layout değiştiren tool'lar (`update_workstation`, `optimize_factory_layout` uygulaması, `import_factory_layout`) `NEEDS_APPROVAL` + `PendingChange` döner; kalıcı yazma yalnız onaydan sonra.
+- 18 tool adı master prompt §5 ile aynı; ek olarak `run_resource_scenarios` (operatör/araç/makine senaryoları, salt hesap). Layout değiştiren tool'lar (`update_workstation`, `optimize_factory_layout` uygulaması, `import_factory_layout`) `NEEDS_APPROVAL` + `PendingChange` döner; kalıcı yazma yalnız onaydan sonra.
 - API: yalnız `.env`; anahtar loglanmaz; durum göstergesi `GeminiStatus`; istek/token sayacı, günlük bütçe, backoff, timeout, yerel önbellek.
 - Dış API'ye veri gitmeden önce tek seferlik kullanıcı onayı (`settings.external_data_consent`).
 - Testler `FakeGeminiClient` ile; gerçek bağlantı `tests/manual/test_gemini_live.py` (varsayılan atlanır).
@@ -78,7 +81,8 @@ Her ajan ayrı **git worktree**'de çalışır (branch `agent/<ad>`); Master bir
 ## 6. Simülasyon/Optimizasyon dürüstlüğü
 
 - Modellenmeyenler (`SimResult.not_modelled`) açıkça belirtilir; modellenmiş gibi gösterilmez.
-- CRN: varış ve işlem süresi RNG'leri ayrı `numpy.random.Generator(seed)`; senaryolar aynı seed.
+- CRN: varış ve işlem süresi RNG'leri ayrı `numpy.random.Generator(seed)`; senaryolar aynı seed. Kaynak senaryolarında fark eşleştirilmiş %95 aralıkla verilir; aralık sıfırı içeriyorsa iyi/kötü denmez.
+- Yalnız birinde boş seyir modellenen iki koşu karşılaştırılırsa (`ScenarioComparison.comparable=False`) iyileşme ve tasarruf iddiası yapılmaz.
 - Tasarruf/ROI: `Project.cost is None` ise `None` döner.
 - Rapordaki her sayı `build_report_context` içinde nesnelerden okunur; QA testi rapor↔hesap tutarlılığını doğrular.
 - Optimizasyon yalnız `validate_layout` hatasız sonuçları önerir.
