@@ -79,10 +79,12 @@ def entity_events(result):
 ALLOWED_NEXT = {
     None: {ET.ENTITY_CREATED},
     ET.ENTITY_CREATED: {ET.QUEUE_ENTERED},
-    ET.QUEUE_ENTERED: {ET.PROCESS_STARTED},
+    ET.QUEUE_ENTERED: {ET.PROCESS_STARTED, ET.EMPTY_TRAVEL_STARTED},
+    ET.EMPTY_TRAVEL_STARTED: {ET.EMPTY_TRAVEL_COMPLETED},
+    ET.EMPTY_TRAVEL_COMPLETED: {ET.PROCESS_STARTED, ET.TRANSPORT_STARTED},
     ET.PROCESS_STARTED: {ET.PROCESS_FINISHED},
     ET.PROCESS_FINISHED: {ET.TRANSPORT_REQUESTED, ET.ENTITY_COMPLETED},
-    ET.TRANSPORT_REQUESTED: {ET.TRANSPORT_STARTED},
+    ET.TRANSPORT_REQUESTED: {ET.TRANSPORT_STARTED, ET.EMPTY_TRAVEL_STARTED},
     ET.TRANSPORT_STARTED: {ET.TRANSPORT_COMPLETED},
     ET.TRANSPORT_COMPLETED: {ET.QUEUE_ENTERED},
     ET.ENTITY_COMPLETED: set(),
@@ -122,6 +124,11 @@ def test_capacity_never_exceeded_and_resource_ids_exclusive():
             assert in_proc[e.station_id] <= cap[e.station_id]
         elif e.type == ET.PROCESS_FINISHED:
             in_proc[e.station_id] -= 1
+        if e.type == ET.EMPTY_TRAVEL_STARTED:                 # boş gidiş de tahsistir
+            assert e.resource_id not in busy_ids, f"{e.resource_id} çift tahsis"
+            busy_ids.add(e.resource_id)
+        elif e.type == ET.EMPTY_TRAVEL_COMPLETED:
+            busy_ids.discard(e.resource_id)
         if e.type in (ET.PROCESS_STARTED, ET.TRANSPORT_STARTED) and e.resource_id:
             assert e.resource_id not in busy_ids, f"{e.resource_id} çift tahsis"
             busy_ids.add(e.resource_id)
@@ -291,7 +298,7 @@ def test_max_wip_rejects_arrivals():
 # ------------------------------------------------------------------ zaman ayrışımı
 def _decomp_sum(k):
     return (k.avg_processing_s + k.avg_setup_s + k.avg_transport_s + k.avg_loadunload_s
-            + k.avg_resource_wait_s + k.avg_queue_s)
+            + k.avg_resource_wait_s + k.avg_empty_wait_s + k.avg_queue_s)
 
 
 def test_time_decomposition_sums_to_cycle_time():
@@ -361,7 +368,8 @@ def test_demo_project_runs_8h_and_is_reasonable():
     for r in res.resources:
         assert 0.0 <= r.utilization <= 1.0 + 1e-9
     assert res.bottleneck_station_id in {w.id for w in proj.layout.workstations}
-    assert k.total_travel_distance_m > 0 and "boş seyir" in res.not_modelled
+    assert k.total_travel_distance_m > 0 and k.empty_travel_distance_m > 0
+    assert "boş seyir" not in res.not_modelled and "arıza" in res.not_modelled
     print("\nDEMO KPI:", k.model_dump())
     print("DEMO ST:", [(s.station_id, round(s.utilization, 3), round(s.avg_queue_wait_s, 1), s.max_queue_len)
                        for s in res.stations])

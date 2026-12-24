@@ -29,7 +29,7 @@ class TwinMeta(Strict):
     not_modelled: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     empty_travel: bool = False        # koşuda boş seyir modellendi mi (SimConfig.empty_travel ve logda karşılığı var)
-    empty_travel_m: float = 0.0       # gösterilen replikasyonda toplam boş seyir (m)
+    empty_travel_m: float = 0.0       # gösterilen replikasyonda, istatistik penceresi (ısınma sonrası) içindeki boş seyir (m)
     teleport_count: int = 0           # farklı noktadan başlayıp boş seyir segmenti OLMAYAN görev sayısı
     vehicle_colors: dict[str, str] = Field(default_factory=dict)
     vehicle_labels: dict[str, str] = Field(default_factory=dict)

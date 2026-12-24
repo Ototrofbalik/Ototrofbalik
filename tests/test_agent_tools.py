@@ -39,6 +39,7 @@ from backend.schemas import (
     OptimizationResult,
     ToolStatus,
 )
+from backend.simulation.engine import run_simulation
 from tests.fakes import FakeGeminiClient, Step
 
 SECRET = "AIzaSyTESTSECRET1234567890abcdefghijk"
@@ -46,7 +47,8 @@ SECRET = "AIzaSyTESTSECRET1234567890abcdefghijk"
 EXPECTED_TOOLS = [
     "create_project", "import_factory_layout", "add_workstation", "update_workstation", "validate_layout",
     "calculate_material_flow", "calculate_routes", "create_spaghetti_chart", "configure_simulation",
-    "run_simpy_simulation", "get_simulation_metrics", "analyze_bottlenecks", "generate_layout_alternatives",
+    "run_simpy_simulation", "run_resource_scenarios", "get_simulation_metrics", "analyze_bottlenecks",
+    "generate_layout_alternatives",
     "optimize_factory_layout", "compare_scenarios", "calculate_savings", "generate_engineering_report",
     "export_excel_report",
 ]
@@ -84,7 +86,7 @@ def _agent(ex, script, status=GeminiStatus.CONNECTED, **kw):
 
 
 # --------------------------------------------------------------------------- registry
-def test_registry_has_exactly_the_18_master_prompt_tools():
+def test_registry_has_exactly_the_18_master_prompt_tools_plus_resource_scenarios():
     assert list(TOOL_NAMES) == EXPECTED_TOOLS
     assert set(TOOLS) == set(EXPECTED_TOOLS)
 
@@ -97,7 +99,7 @@ def test_function_declarations_are_valid_and_ref_free():
         assert "$ref" not in raw and "$defs" not in raw and d["description"]
         assert d["parameters_json_schema"]["type"] == "object"
     sdk = function_declarations()
-    assert len(sdk) == 18 and sdk[0].name == "create_project"
+    assert len(sdk) == 19 and sdk[0].name == "create_project"
     upd = next(d for d in decls if d["name"] == "update_workstation")["parameters_json_schema"]
     assert "station_id" in upd["required"]
 
@@ -353,7 +355,7 @@ def test_multi_step_chain_with_fake_gemini(ex, demo):
                                                  "run_simpy_simulation", "analyze_bottlenecks"]
     assert all(t.status == ToolStatus.OK for t in reply.tool_calls)
     assert reply.requests_used == 4 and reply.tokens_used == 40 and reply.gemini_status == GeminiStatus.CONNECTED
-    # tool sonuçları Gemini'ye geri beslendi; sistem istemi Türkçe ve 18 tool bildirildi
+    # tool sonuçları Gemini'ye geri beslendi; sistem istemi Türkçe ve 19 tool bildirildi
     assert [t.role for t in fake.calls[-1]["turns"]][-2:] == ["model", "tool"]
     tool_turn = next(t for t in fake.calls[1]["turns"] if t.role == "tool")
     assert tool_turn.function_results[0].response["status"] == "ok"
@@ -411,7 +413,8 @@ def test_offline_analysis_without_consent_runs_deterministic_pipeline(ex, demo):
     edges = demo.flow_edges or derive_flow_edges(demo)
     flow = compute_flow_metrics(demo.layout, edges, compute_routes(demo.layout, edges), demo)
     assert f"{flow.total_distance_m_per_hour:.1f} m/saat" in reply.text      # sayı nesneden
-    assert "GEÇERLİ" in reply.text and "verim 7.75 ürün/saat" in reply.text
+    sim = run_simulation(demo, compute_routes(demo.layout, edges))
+    assert "GEÇERLİ" in reply.text and f"verim {sim.kpis.throughput_per_hour:.2f} ürün/saat" in reply.text
     assert any(t.tool == "analyze_facility" for t in reply.tool_calls)
     assert reply.artifacts and reply.artifacts[0].endswith(".html")
 

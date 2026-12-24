@@ -121,8 +121,14 @@ def test_status_sentence_uses_only_simulation_data():
     project = services.ensure_demo_project()
     _, sim = services.run_simulation_for(project.id, None)
     assert hero.bottleneck_id(sim) == "drill"
-    assert hero.status_sentence(project.layout, sim) == "Darboğaz Drilling, 2. saatten sonra tam dolu."
+    # operatör havuzu da doygunsa (>= %85) söylenir; doygun olmayan forklift söylenmez
+    ops = next(r.utilization for r in sim.resources if r.vehicle.value == "operator")
+    assert ops >= 0.85 > next(r.utilization for r in sim.resources if r.vehicle.value == "forklift")
+    tail = f" Operatör doluluğu %{ops * 100:.0f}."
+    assert hero.status_sentence(project.layout, sim) == "Darboğaz Drilling, 2. saatten sonra tam dolu." + tail
     # ısınma/çoklu replikasyonda saat iddiası yapılmaz: genel kullanım oranı yazılır
     multi = sim.model_copy(update={"config": sim.config.model_copy(update={"replications": 3})})
     util = next(s.utilization for s in sim.stations if s.station_id == "drill")
-    assert hero.status_sentence(project.layout, multi) == f"Darboğaz Drilling, kullanım %{util * 100:.0f}."
+    assert hero.status_sentence(project.layout, multi) == f"Darboğaz Drilling, kullanım %{util * 100:.0f}." + tail
+    relaxed = sim.model_copy(update={"resources": [r.model_copy(update={"utilization": 0.5}) for r in sim.resources]})
+    assert hero.status_sentence(project.layout, relaxed) == "Darboğaz Drilling, 2. saatten sonra tam dolu."

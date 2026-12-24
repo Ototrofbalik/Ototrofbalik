@@ -124,6 +124,12 @@ def _delta(name: str, unit: str, direction: int, b: float, s: float) -> KpiDelta
     )
 
 
+def empty_travel_modelled(r: SimResult) -> bool:
+    """Koşuda boş seyir modellendi mi? Eski kayıtlarda config alanı yoktur (varsayılan True okunur); belirleyici
+    olan sonucun kendi `not_modelled` listesidir."""
+    return r.config.empty_travel and "boş seyir" not in r.not_modelled
+
+
 def _travel_cost_per_hour(r: SimResult, project: Project) -> float:
     """Katedilen her metre (yüklü + boş) birim maliyetle çarpılır."""
     window_h = (r.config.duration_s - r.config.warmup_s) / 3600.0
@@ -133,13 +139,17 @@ def _travel_cost_per_hour(r: SimResult, project: Project) -> float:
 
 def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: FlowMetrics | None = None,
                     scenario_flow: FlowMetrics | None = None, project: Project | None = None) -> ScenarioComparison:
-    """KPI deltaları; tasarruf yalnız project.cost varsa."""
+    """KPI deltaları; tasarruf yalnız project.cost varsa. Model kapsamı farklı koşularda yön (better) belirtilmez."""
+    comparable = empty_travel_modelled(baseline) == empty_travel_modelled(scenario)
     deltas = [
-        _delta(n, u, d, float(getattr(baseline.kpis, n)), float(getattr(scenario.kpis, n)))
+        _delta(n, u, d if comparable else 0, float(getattr(baseline.kpis, n)), float(getattr(scenario.kpis, n)))
         for n, (u, d) in _KPI_META.items()
         if n in SimKPIs.model_fields
     ]
     notes: list[str] = []
+    if not comparable:
+        notes.append("Koşulardan yalnız birinde boş seyir modellendi: simülasyon farkları model değişikliğini de içerir, "
+                     "iyileşme olarak yorumlanamaz. İki tarafı da aynı ayarla yeniden çalıştırın.")
     if baseline_flow is not None and scenario_flow is not None:
         for n, (u, d) in _FLOW_META.items():
             deltas.append(_delta(f"flow.{n}", u, d, float(getattr(baseline_flow, n)), float(getattr(scenario_flow, n))))
@@ -150,15 +160,23 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
         notes.append("Seed'ler farklı: ortak rastgele sayı (CRN) yok; farklar rastgelelikten de gelebilir.")
     if baseline.config.replications != scenario.config.replications:
         notes.append("Replikasyon sayıları farklı; karşılaştırma dikkatle yorumlanmalı.")
+    elif baseline.config.replications == 1:
+        notes.append("Tek koşu karşılaştırması: farkın büyüklüğü bu rastgele akışa özeldir. Güven aralığı için "
+                     "replikasyon sayısını artırın.")
     if (baseline.config.duration_s, baseline.config.warmup_s) != (scenario.config.duration_s, scenario.config.warmup_s):
         notes.append("Süre/ısınma farklı; saatlik normalize edilmiş büyüklükler karşılaştırılmalı.")
+    if sorted(baseline.config.resources, key=lambda r: r.vehicle) != sorted(scenario.config.resources, key=lambda r: r.vehicle):
+        notes.append("Kaynak adetleri, hızları veya yükleme süreleri farklı; fark yalnız yerleşimden gelmez.")
+    if (baseline.config.arrival, baseline.config.processing_variability) != (
+            scenario.config.arrival, scenario.config.processing_variability):
+        notes.append("Varış veya işlem süresi değişkenliği ayarı farklı.")
     for k in ("avg_cycle_time_s", "throughput_per_hour"):
         bci, sci = baseline.ci95.get(k), scenario.ci95.get(k)
         if bci and sci:
             overlap = bci.lo <= sci.hi and sci.lo <= bci.hi
             notes.append(f"{k}: %95 GA {'örtüşüyor (fark istatistiksel olarak belirsiz)' if overlap else 'örtüşmüyor'}.")
     savings = None
-    if project is not None and project.cost is not None:
+    if project is not None and project.cost is not None and comparable:
         b = _travel_cost_per_hour(baseline, project)
         s = _travel_cost_per_hour(scenario, project)
         savings = {"travel_cost_per_hour": b - s, "baseline_travel_cost_per_hour": b, "scenario_travel_cost_per_hour": s}
@@ -167,6 +185,6 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
             + (" Maliyetler varsayımsaldır." if project.cost.assumed else "")
         )
     return ScenarioComparison(
-        baseline_id=baseline.layout_id, scenario_id=scenario.layout_id, deltas=deltas, same_seed=same_seed,
+        baseline_id=baseline.layout_id, scenario_id=scenario.layout_id, deltas=deltas, same_seed=same_seed, comparable=comparable,
         seed=baseline.config.seed, replications=baseline.config.replications, savings=savings, notes=notes,
     )

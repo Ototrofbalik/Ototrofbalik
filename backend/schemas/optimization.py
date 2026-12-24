@@ -67,7 +67,9 @@ class ScenarioComparison(Strict):
     scenario_id: str
     deltas: list[KpiDelta]
     same_seed: bool                # ortak rastgele sayı (CRN) kullanıldı mı
+    # False: koşulardan yalnız birinde boş seyir modellenmiş; simülasyon farkları için iyi/kötü ve tasarruf verilmez
+    comparable: bool = True
     seed: int
     replications: int
-    savings: dict[str, float] | None = None    # yalnız CostConfig varsa dolu
+    savings: dict[str, float] | None = None    # yalnız CostConfig varsa ve comparable ise dolu
     notes: list[str] = Field(default_factory=list)

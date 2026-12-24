@@ -96,8 +96,12 @@ def test_littles_law_exact_in_hand_scenario(demo_project):
     k = sim.kpis
     assert k.completed == expected["completed"] == 48
     assert k.throughput_per_hour == pytest.approx(6.0)
-    assert k.avg_cycle_time_s == pytest.approx(164.0)          # 60 + (35/2.5 + 15 + 15) + 60
-    assert k.avg_wip == pytest.approx(48 * 164.0 / 28800.0, rel=1e-9)
+    # 60 + (35/2.5 + 15 + 15) + 60 = 164; ilk parti dışında forklift ship'ten raw'a 35 m boş döner: 35/2.5 = 14 s
+    ct = 164.0 + 14.0 * 47 / 48
+    assert k.avg_cycle_time_s == pytest.approx(ct)
+    assert k.avg_empty_wait_s == pytest.approx(14.0 * 47 / 48)
+    assert k.empty_travel_distance_m == pytest.approx(47 * 35.0)
+    assert k.avg_wip == pytest.approx(48 * ct / 28800.0, rel=1e-9)
     # Little: L = lambda W, lambda = 48 / 28800 1/s
     assert k.avg_wip == pytest.approx((48 / 28800.0) * k.avg_cycle_time_s, rel=1e-9)
     assert k.avg_queue_wait_s == 0.0 and k.max_queue_len == 0

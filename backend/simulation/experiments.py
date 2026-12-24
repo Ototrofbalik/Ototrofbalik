@@ -78,6 +78,10 @@ def apply_scenario(project: Project, sc: ResourceScenario) -> Project:
         "sim_config": project.sim_config.model_copy(update={"resources": resources})})
 
 
+# Üretim arttıkça doğal olarak büyüyen toplamlar: adet senaryosunda tek başına iyi/kötü sayılmaz
+_SCALES_WITH_OUTPUT = {"total_travel_distance_m", "total_travel_time_s", "empty_travel_distance_m"}
+
+
 def paired_deltas(base: SimResult, scen: SimResult) -> list[PairedDelta]:
     """Replikasyon i'nin iki taraftaki farkı üzerinden ortalama ± t(0.975, n-1)·s/√n."""
     n = len(base.replication_kpis)
@@ -97,7 +101,8 @@ def paired_deltas(base: SimResult, scen: SimResult) -> list[PairedDelta]:
         bm = float(b.mean())
         out.append(PairedDelta(name=name, unit=unit, baseline=bm, scenario=float(s.mean()), mean=m, lo=lo, hi=hi,
                                pct=(m / bm * 100.0) if bm else None, significant=sig,
-                               better=((m > 0) == (direction > 0)) if sig and direction else None))
+                               better=((m > 0) == (direction > 0))
+                               if sig and direction and name not in _SCALES_WITH_OUTPUT else None))
     return out
 
 
@@ -140,6 +145,7 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
                    f"%95 aralık {_tr(top.lo, sign=True)} ile {_tr(top.hi, sign=True)}).")
     else:
         out.append("Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı.")
+    out.extend(_leaner(ranked) + _machine_does_not_help(names, base, ranked))
     flat = [o.scenario.name for o in ranked if not o.delta("throughput_per_hour").significant]
     if flat:
         out.append(f"Verimde anlamlı fark yok: {'; '.join(flat)}.")
@@ -150,6 +156,36 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
     if b0 and b1 and b0 != b1:
         out.append(f"{ranked[0].scenario.name} ile darboğaz {names.get(b0, b0)} istasyonundan {names.get(b1, b1)} istasyonuna geçiyor.")
     return out
+
+
+def _size(o: ScenarioOutcome) -> int:
+    return sum(abs(n) for n in (*o.scenario.vehicle_delta.values(), *o.scenario.station_capacity_delta.values()))
+
+
+def _leaner(ranked: list[ScenarioOutcome], share: float = 0.8) -> list[str]:
+    """En iyi senaryo birden çok ekleme içeriyorsa: kazancın en az %80'ini veren daha küçük senaryo var mı?"""
+    best = ranked[0].delta("throughput_per_hour")
+    if not (best.significant and best.mean > 0):
+        return []
+    small = [o for o in ranked[1:] if _size(o) < _size(ranked[0]) and (d := o.delta("throughput_per_hour")).significant
+             and d.mean >= share * best.mean]
+    if not small:
+        return []
+    o = min(small, key=lambda x: (_size(x), -x.delta("throughput_per_hour").mean))
+    d = o.delta("throughput_per_hour")
+    return [f"Daha az eklemeyle: {o.scenario.name} tek başına bu artışın %{_tr(d.mean / best.mean * 100, 0)} kadarını sağlıyor "
+            f"({_tr(d.mean, sign=True)} adet/saat)."]
+
+
+def _machine_does_not_help(names: dict[str, str], base: SimResult, ranked: list[ScenarioOutcome]) -> list[str]:
+    """Darboğaz görünen istasyona tek başına makine eklemek verimi artırmadıysa bunu açıkça söyler."""
+    bid = base.bottleneck_station_id
+    for o in ranked:
+        d, sc = o.delta("throughput_per_hour"), o.scenario
+        only_machine = not any(sc.vehicle_delta.values()) and {s for s, n in sc.station_capacity_delta.items() if n > 0} == {bid}
+        if bid and only_machine and not (d.significant and d.mean > 0):
+            return [f"Darboğaz görünen {names.get(bid, bid)} istasyonuna tek başına makine eklemek verimi artırmıyor."]
+    return []
 
 
 def _notes(project: Project, config: ScenarioExperimentConfig, base: SimResult) -> list[str]:

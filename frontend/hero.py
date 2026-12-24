@@ -11,9 +11,10 @@ import math
 from dataclasses import dataclass, field
 
 from backend import theme
-from backend.analytics.bottleneck import analyze_bottlenecks
+from backend.analytics.bottleneck import SATURATED_UTIL, analyze_bottlenecks
 from backend.analytics.heatmaps import station_time_utilization
 from backend.schemas import Layout, SimResult, StationKind, Workstation
+from frontend.labels import VEHICLE
 
 _AZ, _EL = math.radians(30), math.radians(33)   # bakış: ön yüz (güney) ve sağ yüz (doğu) görünür
 _CA, _SA, _SE, _CE = math.cos(_AZ), math.sin(_AZ), math.sin(_EL), math.cos(_EL)
@@ -450,5 +451,11 @@ def status_sentence(layout: Layout, sim: SimResult | None) -> str:
                 start -= 1
             if len(row) - start >= 2:
                 when = "baştan sona" if start == 0 else f"{start}. saatten sonra"
-                return f"Darboğaz {name}, {when} tam dolu."
-    return f"Darboğaz {name}, kullanım %{util * 100:.0f}."
+                return f"Darboğaz {name}, {when} tam dolu.{_saturated_pools(sim)}"
+    return f"Darboğaz {name}, kullanım %{util * 100:.0f}.{_saturated_pools(sim)}"
+
+
+def _saturated_pools(sim: SimResult) -> str:
+    """Doygun operatör/araç havuzu asıl kısıt olabilir: istasyon darboğazının yanında söylenir."""
+    return "".join(f" {VEHICLE[r.vehicle]} doluluğu %{r.utilization * 100:.0f}." for r in sim.resources
+                   if r.utilization >= SATURATED_UTIL)

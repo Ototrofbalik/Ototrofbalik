@@ -1,5 +1,5 @@
 """[QA] Kontrol 5 — sahte/sabit KPI avı: statik kod taraması + duyarlılık (girdi değişince çıktı değişmeli) +
-tüm 18 tool'un gerçekten çalıştığı (stub/NotImplemented kalmadığı) kanıtı."""
+tüm 19 tool'un gerçekten çalıştığı (stub/NotImplemented kalmadığı) kanıtı."""
 from __future__ import annotations
 
 import ast
@@ -135,8 +135,8 @@ def test_no_hardcoded_kpi_assignments_in_domain_code():
 
 
 def test_demo_output_values_do_not_appear_as_literals_outside_demo():
-    """Demo sonuçlarının (1540, 7.75, 6618, 19.73, 140.0) kaynak kodda sabit sayı olarak geçmemesi."""
-    banned = {1540.0, 7.75, 140.0, 62, 19.73, 6618, 528.0, 65.7}
+    """Demo sonuçlarının (1540, 7.75, 6618, 19.73, 140.0; boş seyirle 5.25, 7971.55, 9209) kaynak kodda sabit sayı olarak geçmemesi."""
+    banned = {1540.0, 7.75, 140.0, 62, 19.73, 6618, 528.0, 65.7, 5.25, 7.62, 7971.55, 27.07, 9209, 6379}
     hits = []
     for p in _py_files():
         if "demo" in p.parts or "schemas" in p.parts:
@@ -221,16 +221,16 @@ def test_optimizer_result_depends_on_problem(demo_project):
         a.baseline_flow.total_distance_m_per_hour != b.baseline_flow.total_distance_m_per_hour
 
 
-# ----------------------------------------------------------------------------------------- 18 tool'un hepsi gerçek
-def test_all_18_tools_registered_and_every_tool_executes_for_real(db, tmp_path):
-    assert len(TOOL_NAMES) == 18
+# ----------------------------------------------------------------------------------------- 19 tool'un hepsi gerçek
+def test_all_19_tools_registered_and_every_tool_executes_for_real(db, tmp_path):
+    assert len(TOOL_NAMES) == 19
     ex = ToolExecutor(ToolContext(project_id="demo-project", artifact_dir=tmp_path), max_tool_calls=60)
     tid = ex.start_task("qa tüm araçlar", "demo-project")
     small = {"iterations": 30, "simulate_alternatives": True, "n_alternatives": 3}
     calls = [
         ("validate_layout", {}), ("calculate_material_flow", {}), ("calculate_routes", {}),
         ("create_spaghetti_chart", {}), ("configure_simulation", {"duration_s": 3600}),
-        ("run_simpy_simulation", {}), ("get_simulation_metrics", {}), ("analyze_bottlenecks", {}),
+        ("run_simpy_simulation", {}), ("run_resource_scenarios", {"replications": 2}), ("get_simulation_metrics", {}), ("analyze_bottlenecks", {}),
         ("generate_layout_alternatives", small), ("optimize_factory_layout", small),
         ("compare_scenarios", {}), ("calculate_savings", {}),
         ("generate_engineering_report", {"format": "html"}), ("export_excel_report", {}),

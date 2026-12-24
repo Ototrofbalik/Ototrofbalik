@@ -7,13 +7,14 @@ Model özeti (ayrıntı: docs/simulation_methodology.md):
 - Operatör havuzu `simpy.Store` (kimlikli); hem `requires_operator` işlemleri hem operatör taşımaları aynı havuzu kullanır.
 - Taşıma süresi = mesafe / hız + yükleme + boşaltma; mesafe `RouteSet`'ten okunur, rota yoksa/ulaşılamazsa hata.
 - Boş seyir (`SimConfig.empty_travel`): araç/operatör son bulunduğu istasyondan yeni işe `EmptyRouter` rotasıyla boş gider;
-  bu sürede tahsislidir (doluluğa girer), parti `empty_wait_s` olarak bekler.
+  bu sürede tahsislidir (doluluğa girer), parti `empty_wait_s` olarak bekler. Boşta birden çok kaynak varsa işe en yakın
+  olanı gider (eşitlikte en uzun süredir boşta olan); kaynak bekleyen işler geliş sırasıyla (FIFO) karşılanır.
 - CRN: her ürün için ayrı varış ve ayrı işlem-süresi `numpy.random.Generator` (SeedSequence([seed, akış, ürün])).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import sqrt
+from math import inf, sqrt
 
 import numpy as np
 import simpy
@@ -127,6 +128,7 @@ class _RepOut:
     events: list[EventRecord]
     notes: list[str]
     empty_routes: list[Route]
+    empty_unreachable: dict[tuple[str, str, VehicleType], int]
 
 
 # --------------------------------------------------------------------------- doğrulama
@@ -274,7 +276,7 @@ class _Replication:
             if ws.requires_operator:
                 pool = self.pools[VehicleType.OPERATOR]
                 t0 = env.now
-                opid = yield pool.store.get()
+                opid = yield self._acquire(pool, ws.id, "work")
                 ent.resource_wait_s += env.now - t0
                 pool.busy.change(env.now, +1)
                 yield from self._reposition(ent, pool, opid, ws.id, "work")
@@ -322,6 +324,25 @@ class _Replication:
         if self.w0 <= env.now <= self.w1:
             self.done.append(ent)
 
+    def _acquire(self, pool: _Pool, target: str, leg: str):
+        """Havuzdan kaynak isteği. `store.items` boşta bekleyenlerdir (en uzun boşta olan başta); doluyken bekleyen
+        istek yoktur, bu yüzden en yakını başa almak yalnız bu isteği etkiler."""
+        idle = pool.store.items
+        if self.router is not None and len(idle) > 1:
+            best = min(idle, key=lambda rid: self._distance_to(pool, rid, target, leg))
+            idle.remove(best)
+            idle.insert(0, best)
+        return pool.store.get()
+
+    def _distance_to(self, pool: _Pool, rid: str, target: str, leg: str) -> float:
+        src = pool.at.get(rid)
+        if src is None:
+            return inf                 # konumu bilinmeyen kaynak yakın sayılmaz
+        if src == target:
+            return 0.0
+        r = self.router.route(src, target, pool.cfg.vehicle, leg)
+        return r.distance_m if r.reachable else inf
+
     def _reposition(self, ent: _Entity, pool: _Pool, rid: str, target: str, leg: str):
         """Tahsis edilen kaynağın son konumundan işe boş gidişi. Aynı istasyonda 0; ilk işte konum bilinmez, 0."""
         src = pool.at.get(rid)
@@ -356,7 +377,7 @@ class _Replication:
         rc = pool.cfg
         self._log(EventType.TRANSPORT_REQUESTED, ent, from_id=a, to_id=b, vehicle=v, distance_m=dist)
         t0 = env.now
-        rid = yield pool.store.get()
+        rid = yield self._acquire(pool, a, "pickup")
         ent.resource_wait_s += env.now - t0
         pool.busy.change(env.now, +1)
         yield from self._reposition(ent, pool, rid, a, "pickup")
@@ -435,13 +456,9 @@ class _Replication:
         for pid, c in self.rejected.items():
             if c:
                 notes.append(f"Ürün {pid}: max_wip sınırı nedeniyle {c} varış reddedildi (kayıp).")
-        if self.empty_unreachable:
-            legs = ", ".join(f"{a} -> {b} ({v.value})" for a, b, v in self.empty_unreachable)
-            notes.append(f"Boş dönüş rotası bulunamadı: {sum(self.empty_unreachable.values())} görevde boş seyir "
-                         f"hesaba katılmadı ({legs}).")
         notes.append(f"Replikasyon (seed={self.seed}): {self.created} parti oluşturuldu, "
                      f"{len(self.done)} parti pencerede tamamlandı.")
-        return _RepOut(kpis, sts, rss, self.events, notes, list(self.used_empty.values()))
+        return _RepOut(kpis, sts, rss, self.events, notes, list(self.used_empty.values()), self.empty_unreachable)
 
 
 # --------------------------------------------------------------------------- toplama
@@ -532,8 +549,17 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
         notes.append("Pencerede tamamlanan ürün yok; süre KPI'ları 0 gösterilir (veri yok anlamında).")
     notes.append("Lead time = cycle time (sipariş serbest bırakma/bitmiş ürün gecikmesi modellenmedi).")
     if cfg.empty_travel:
-        notes.append("Boş seyir modellendi: araç ve operatör son bulunduğu istasyondan yeni işe koridor rotasıyla boş gider. "
-                     "Her kaynağın ilk işinde başlangıç yeri bilinmediğinden boş seyir 0 alınır; istasyon içi hareket sayılmaz.")
+        notes.append("Boş seyir modellendi: araç ve operatör son bulunduğu istasyondan yeni işe koridor rotasıyla boş gider; "
+                     "boşta birden çok kaynak varsa en yakını seçilir. Her kaynağın ilk işinde başlangıç yeri bilinmediğinden "
+                     "boş seyir 0 alınır; istasyon içi hareket sayılmaz.")
+        lost: dict[tuple[str, str, VehicleType], int] = {}
+        for r in reps:
+            for k, c in r.empty_unreachable.items():
+                lost[k] = lost.get(k, 0) + c
+        if lost:       # tek yönlü/kapalı ağ: hesaba katılmayan boş seyir gizlenmez
+            legs = ", ".join(f"{a} -> {b} ({v.value})" for a, b, v in lost)
+            scope = " (tüm replikasyonlarda)" if cfg.replications > 1 else ""
+            notes.append(f"Boş dönüş rotası bulunamadı: {sum(lost.values())} görevde{scope} boş seyir hesaba katılmadı ({legs}).")
     else:
         notes.append("Boşta/boş araç seyri modellenmedi (empty_travel_m = 0).")
     result = SimResult(
@@ -545,8 +571,7 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
         ci95=_ci95(kp),
         notes=notes, empty_routes=reps[0].empty_routes,
     )
-    if not cfg.empty_travel:
-        result.not_modelled = [*result.not_modelled, "boş seyir"]
-    result.not_modelled = [*result.not_modelled, "öncelik/dağıtım kuralları (FIFO varsayıldı)"]
+    result.not_modelled = [*result.not_modelled, *(["iş öncelikleri (geliş sırası, FIFO)"] if cfg.empty_travel else
+                                                   ["boş seyir", "öncelik/dağıtım kuralları (FIFO varsayıldı)"])]
     result.bottleneck_station_id = analyze_bottlenecks(result)["bottleneck_station_id"]
     return result

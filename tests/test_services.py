@@ -65,12 +65,12 @@ def test_demo_project_round_trip():
     assert len(services.list_projects()) == 1
 
 
-def test_all_fifteen_tables_exist():
+def test_all_sixteen_tables_exist():
     from backend.database import Base
 
     expected = {"projects", "facilities", "layouts", "workstations", "corridors", "obstacles", "products",
                 "process_routes", "simulation_scenarios", "simulation_runs", "movement_events",
-                "simulation_metrics", "optimization_results", "agent_tasks", "reports"}
+                "simulation_metrics", "scenario_experiments", "optimization_results", "agent_tasks", "reports"}
     assert expected == set(Base.metadata.tables)
 
 

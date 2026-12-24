@@ -91,7 +91,7 @@ def test_stale_approval_is_refused(db, tmp_path):
 def test_gemini_cannot_approve_or_reject(db, tmp_path):
     names = {d["name"] for d in function_declaration_dicts()}
     assert not any(re.search(r"approve|reject|confirm|commit|apply|delete|drop|shell|exec", n) for n in names), names
-    assert len(names) == 18 and names == set(TOOL_NAMES)
+    assert len(names) == 19 and names == set(TOOL_NAMES)
     ex, tid = _ex(tmp_path)
     pend = ex.execute(tid, "update_workstation", {"station_id": "raw", "y": 2.3})
     before = _snapshot()

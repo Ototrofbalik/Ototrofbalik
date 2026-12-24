@@ -264,6 +264,9 @@ def _rationale(alts, best, target, target_met, base_flow, base_sim, base_obj, cf
                 f"ort. taşıma süresi {b.avg_transport_s:.0f} -> {s.avg_transport_s:.0f} s, ort. kaynak bekleme "
                 f"{b.avg_resource_wait_s:.0f} -> {s.avg_resource_wait_s:.0f} s; darboğaz "
                 f"{base_sim.bottleneck_station_id} -> {best.sim.bottleneck_station_id}.")
+            if base_sim.config.empty_travel:
+                parts.append(f"Boş seyir {b.empty_travel_distance_m:.0f} -> {s.empty_travel_distance_m:.0f} m (hedef fonksiyonu "
+                             "yalnız yüklü D_total'ı en aza indirir; boş seyir simülasyonla ölçülür).")
             ru = {r.vehicle.value: r.utilization for r in base_sim.resources}
             rs = {r.vehicle.value: r.utilization for r in best.sim.resources}
             parts.append("Kaynak kullanımı: " + ", ".join(
