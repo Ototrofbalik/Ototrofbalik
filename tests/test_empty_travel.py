@@ -205,6 +205,15 @@ def test_disabled_flag_gives_no_empty_travel_and_says_so():
     assert r.kpis.completed == 62 and r.kpis.avg_cycle_time_s == pytest.approx(6618.0, abs=0.5)
 
 
+def test_demo_reference_values_with_empty_travel():
+    """Demo (seed 42, 8 sa, tek koşu) için sabitlenmiş değerler: motor davranışı fark edilmeden değişmesin."""
+    r = sim(build_demo_project())
+    k = r.kpis
+    assert k.completed == 42 and k.throughput_per_hour == pytest.approx(5.25)
+    assert k.empty_travel_distance_m == pytest.approx(9209) and k.avg_cycle_time_s == pytest.approx(7971.55, abs=0.01)
+    assert r.bottleneck_station_id == "drill"
+
+
 def _legs(r):
     """kaynak -> [(t0, t1, nereden, nereye)] olay çiftlerinden bağımsız kurulum."""
     pairs = {ET.EMPTY_TRAVEL_STARTED: ET.EMPTY_TRAVEL_COMPLETED, ET.TRANSPORT_STARTED: ET.TRANSPORT_COMPLETED,

@@ -146,7 +146,7 @@ def test_services_work_offline_end_to_end(db):
     from backend import services
 
     rid, sim = services.run_simulation_for("demo-project")
-    assert sim.kpis.completed == 62 and services.get_simulation(rid).kpis == sim.kpis
+    assert sim.kpis.completed == 42 and services.get_simulation(rid).kpis == sim.kpis
     oid, opt = services.run_optimization_for("demo-project", __import__("backend.schemas", fromlist=["x"]).OptimizationConfig(
         iterations=60, simulate_alternatives=False))
     assert len(opt.alternatives) >= 3
