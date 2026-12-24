@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 tabloları (master prompt §14: 15 tablo).
+"""SQLAlchemy 2.0 tabloları (master prompt §14: 15 tablo + scenario_experiments).
 
 Kurallar: layout geometrisi hem normalize satırlar hem de JSON blob olarak tutulur; layout'lar sürümlenir
 (parent_id) ve ESKİ sürümler/simülasyonlar/optimizasyonlar asla silinmez.

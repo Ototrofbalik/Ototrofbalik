@@ -46,7 +46,7 @@ Simülasyon `duration_s`'ye kadar koşar; istatistikler `[warmup_s, duration_s]`
 
 `compare_results`: her KPI için `KpiDelta` (mutlak, yüzde, `better`: verim/tamamlanan yüksek iyi; süre, WIP, kuyruk, mesafe düşük iyi; işlem/hazırlık süresi için yön belirsiz = `None`). Opsiyonel `FlowMetrics` deltaları `flow.*`. `same_seed` = iki sonucun seed'i eşit. **Tasarruf yalnız `project.cost` varsa** hesaplanır: katedilen mesafe (yüklü + boş, m/saat) x `cost_per_meter` farkı; işgücü maliyeti dahil değildir.
 
-**Karşılaştırılabilirlik:** iki koşudan yalnız birinde boş seyir modellendiyse (ör. güncellemeden önceki kayıt) `comparable=False` olur; farklar gösterilir ama iyi/kötü yönü ve tasarruf **verilmez**. Kaynak adetleri, varış ya da değişkenlik ayarı farklıysa ve karşılaştırma tek koşuysa `notes` bunu söyler. Sabit işlem süreli tek koşu farkı abartabilir: demoda en iyi yerleşimin verim etkisi tek koşuda +2,37 adet/saat, 20 tekrar ve ±%20 değişken süreyle +0,72'dir (%95: +0,61 ile +0,84).
+**Karşılaştırılabilirlik:** iki koşudan yalnız birinde boş seyir modellendiyse (ör. güncellemeden önceki kayıt) `comparable=False` olur; farklar gösterilir ama iyi/kötü yönü ve tasarruf **verilmez**. Kaynak adetleri, varış ya da değişkenlik ayarı farklıysa ve karşılaştırma tek koşuysa `notes` bunu söyler. Sabit işlem süreli tek koşu farkı abartabilir: demoda en iyi yerleşimin verim etkisi tek koşuda +2,4 adet/saat, 20 tekrar ve ±%20 değişken süreyle +0,72'dir (%95: +0,61 ile +0,84).
 
 ## 6. Modellenmeyenler (`not_modelled`)
 
