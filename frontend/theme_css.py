@@ -132,6 +132,8 @@ input::placeholder, textarea::placeholder {{color: {t.FOG};}}
   .st-key-chatbar {{padding-left: 1rem; padding-right: 1rem;}}
   [data-testid="stLayoutWrapper"]:has(> .st-key-nav) {{margin: 0 -1rem; width: calc(100% + 2rem) !important;}}
   .st-key-nav {{padding-left: 1rem; gap: .75rem;}}
+  /* saatlik ısı haritaları: hücreler yazıdan dar kalır, değerler üst üste biner; renk ölçeği ve dokununca çıkan değer yeter */
+  [class*="st-key-sim_hm"] g.heatmap-label, [class*="st-key-cmp_hm"] g.heatmap-label {{display: none;}}
 }}
 
 /* ---- alta sabit sohbet çubuğu ----

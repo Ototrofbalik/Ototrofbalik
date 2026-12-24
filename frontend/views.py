@@ -9,7 +9,12 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from backend import services, theme
-from backend.analytics.bottleneck import analyze_bottlenecks, compare_results
+from backend.analytics.bottleneck import (
+    analyze_bottlenecks,
+    compare_results,
+    empty_travel_modelled,
+    empty_travel_share,
+)
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import from_to_matrix, station_time_queue, station_time_utilization
 from backend.analytics.kpi_labels import kpi_label
@@ -437,12 +442,11 @@ def simulation(ctx: Ctx) -> None:
     c[1].metric("Tamamlanan", k.completed)
     c[2].metric("Ort. çevrim (s)", f"{k.avg_cycle_time_s:.0f}")
     c[3].metric("Ort. WIP", f"{k.avg_wip:.2f}")
-    if "boş seyir" not in sim.not_modelled:
-        total = k.total_travel_distance_m + k.empty_travel_distance_m
+    if empty_travel_modelled(sim):
         c = st.columns(4)
         c[0].metric("Yüklü taşıma (m)", f"{k.total_travel_distance_m:.0f}")
         c[1].metric("Boş seyir (m)", f"{k.empty_travel_distance_m:.0f}")
-        c[2].metric("Boş seyir payı (%)", f"{k.empty_travel_distance_m / total * 100 if total > 0 else 0.0:.1f}")
+        c[2].metric("Boş seyir payı (%)", f"{empty_travel_share(k.total_travel_distance_m, k.empty_travel_distance_m) * 100:.1f}")
     st.caption(f"Seed {sim.seed}, replikasyon {sim.config.replications}.")
     st.info("\n".join([f"**Modellenmeyenler:** {', '.join(sim.not_modelled)}.", ""]
                       + [f"- {labels.sim_note(n)}" for n in sim.notes]))
@@ -559,6 +563,10 @@ def optimization(ctx: Ctx) -> None:
         "Baseline D_total (m/sa)": round(d0, 1),
         "Taşınan istasyonlar": ", ".join(names.get(i, i) for i in a.moved_station_ids),
     } for a in o.alternatives], hide_index=True)
+    if any(a.sim is not None for a in o.alternatives):
+        best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
+        if not _scope_warning(ctx, best) and p.sim_config.replications == 1:
+            st.caption("Verim değerleri tek koşudan gelir; yerleşimler arasındaki farkın büyüklüğü bu rastgele akışa özeldir.")
     if o.rationale:
         with st.expander("Teknik gerekçe (optimizasyon motorunun açıklaması)"):
             st.write(tr_text(o.rationale))
@@ -617,7 +625,7 @@ def _scenario_form(p, has_sim: bool) -> tuple[bool, list[ResourceScenario], str 
         machines = int(c[1].number_input("Makine adedi farkı", value=0, step=1, key=f"sc_machines_{p.id}"))
         reps = int(st.number_input("Tekrar sayısı", min_value=2, max_value=100, value=20, step=1, key="sc_reps",
                                    help="Her senaryo bu kadar tekrar koşulur; çok tekrar aralığı daraltır."))
-        sent = st.form_submit_button("Senaryoları çalıştır", type="primary")
+        sent = st.form_submit_button("Senaryoları çalıştır")
 
     if machines and station is None:
         return sent, [], "Makine adedi farkı girdiniz; istasyonu da seçin.", reps
@@ -673,18 +681,41 @@ def scenario_comparison(ctx: Ctx) -> None:
     if not _need_project(ctx):
         return
     _resource_scenarios(ctx)
+    _best_occupancy(ctx)
     _section("Simülasyon kayıtlarını karşılaştır", 48)
     _run_comparison(ctx)
+
+
+def _comparison_notes(cmp) -> None:
+    """Model kapsamı farklıysa ilk not uyarı olarak gösterilir (iyileşme iddiası yapılamaz); diğerleri açıklamadır."""
+    for i, n in enumerate(cmp.notes):
+        (st.warning if i == 0 and not cmp.comparable else st.caption)(n)
+
+
+def _scope_warning(ctx: Ctx, best) -> bool:
+    """Son optimizasyon ile son simülasyondan yalnız birinde boş seyir varsa uyarır; True = karşılaştırılamaz."""
+    if ctx.sim is None or best is None or best.sim is None or empty_travel_modelled(ctx.sim) == empty_travel_modelled(best.sim):
+        return False
+    st.warning("Son optimizasyon ile son simülasyondan yalnız birinde boş seyir modellendi; sonuçları karşılaştırılamaz. "
+               "Aynı ayarla ikisini de yeniden çalıştırın.")
+    return True
+
+
+def _best_occupancy(ctx: Ctx) -> None:
+    p = ctx.project
+    assert p is not None
+    if ctx.sim is None or not ctx.opt or ctx.opt[1].baseline_layout_id != p.layout.id:
+        return
+    best = next((a for a in ctx.opt[1].alternatives if a.id == ctx.opt[1].best_alternative_id), None)
+    if best is not None and best.sim is not None:
+        _section("Saatlik doluluk: mevcut / en iyi alternatif (ortak renk ölçeği)", 48)
+        _scope_warning(ctx, best)
+        _occupancy_compare(ctx.sim, p.layout, best.sim, best.layout, "cmp_hm_best", ("Mevcut", labels.alt_label(best)))
 
 
 def _run_comparison(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
-    if ctx.sim is not None and ctx.opt and ctx.opt[1].baseline_layout_id == p.layout.id:
-        best = next((a for a in ctx.opt[1].alternatives if a.id == ctx.opt[1].best_alternative_id), None)
-        if best is not None and best.sim is not None:
-            _section("Saatlik doluluk: mevcut / en iyi alternatif (ortak renk ölçeği)")
-            _occupancy_compare(ctx.sim, p.layout, best.sim, best.layout, "cmp_hm_best", ("Mevcut", labels.alt_label(best)))
     runs = services.list_simulation_runs(p.id)
     if len(runs) < 2:
         st.write("Karşılaştırma için en az iki simülasyon kaydı gerekir (farklı layout sürümleri veya parametrelerle).")
@@ -704,14 +735,14 @@ def _run_comparison(ctx: Ctx) -> None:
     cmp = compare_results(sa, sb, fa, fb, p)
     (st.caption if cmp.same_seed else st.warning)(
         f"Ortak rastgele sayı (CRN): {'evet' if cmp.same_seed else 'HAYIR'} — seed {cmp.seed}, replikasyon {cmp.replications}")
-    for n in cmp.notes:
-        st.caption(n)
+    _comparison_notes(cmp)
     st.dataframe(labels.comparison_rows(cmp), hide_index=True, height="content")
     _chart(builder.delta_figure(cmp), "cmp_fig")
     _section("Saatlik doluluk: baseline / senaryo (ortak renk ölçeği)")
     _occupancy_compare(sa, pa.layout, sb, pb.layout, "cmp_hm_sel", ("Baseline", "Senaryo"))
     if cmp.savings is None:
-        st.write("Tasarruf ve ROI hesaplanamadı: proje maliyet verisi yok.")
+        st.write("Tasarruf ve ROI hesaplanamadı: " + ("proje maliyet verisi yok." if cmp.comparable
+                                                      else "koşulardan yalnız birinde boş seyir modellendi."))
     else:
         st.metric("Taşıma maliyeti tasarrufu (/saat)", f"{cmp.savings['travel_cost_per_hour']:.2f}")
         st.caption("ROI hesaplanamadı: yatırım maliyeti verisi tanımlı değil.")
@@ -841,4 +872,5 @@ def _bottom_tabs(ctx: Ctx) -> None:
             else:
                 cmp = compare_results(ctx.sim, best.sim, state.flow_bundle(ctx.project)[1], best.flow, ctx.project)
                 st.caption(f"Baseline: mevcut layout. Senaryo: {labels.alt_label(best)}.")
+                _comparison_notes(cmp)
                 st.dataframe(labels.comparison_rows(cmp), hide_index=True, height="content")

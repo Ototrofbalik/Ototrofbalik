@@ -613,7 +613,9 @@ def _report_ctx(ctx: ToolContext, project_id: str | None, ai_text: str | None) -
     if sim is None:
         raise ToolError("NO_SIMULATION", "Rapor için simülasyon gerekli; önce run_simpy_simulation çağırın.")
     latest = services.get_latest_optimization(pid)
-    return pid, project, builder.build_report_context(project, sim, latest[1] if latest else None, ai_text)
+    exp = services.get_latest_scenario_experiment(pid)
+    return pid, project, builder.build_report_context(project, sim, latest[1] if latest else None, ai_text,
+                                                      exp[1] if exp else None)
 
 
 def _report(ctx: ToolContext, a: GenerateEngineeringReportArgs) -> HandlerOutput:

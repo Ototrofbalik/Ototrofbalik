@@ -71,6 +71,14 @@ def test_savings_only_with_cost(demo):
     assert cmp.savings["travel_cost_per_hour"] == pytest.approx(0.0)
 
 
+def test_comparison_notes_use_display_names(demo):
+    proj, rs = demo
+    r = run_simulation(proj, rs, proj.sim_config.model_copy(update={"replications": 3}), record_events=False)
+    text = " ".join(compare_results(r, r).notes)
+    assert "Ort. çevrim süresi: %95 güven aralıkları örtüşüyor" in text
+    assert "avg_cycle_time_s" not in text and "throughput_per_hour" not in text
+
+
 def test_compare_flags_different_seed_and_flow(demo):
     proj, rs = demo
     a = run_simulation(proj, rs)

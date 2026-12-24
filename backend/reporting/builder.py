@@ -15,7 +15,14 @@ from typing import Any
 import plotly.graph_objects as go
 
 from backend import theme
-from backend.analytics.bottleneck import _FLOW_META, _KPI_META, analyze_bottlenecks, compare_results
+from backend.analytics.bottleneck import (
+    _FLOW_META,
+    _KPI_META,
+    analyze_bottlenecks,
+    compare_results,
+    empty_travel_modelled,
+    empty_travel_share,
+)
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import (
     from_to_matrix,
@@ -317,10 +324,9 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         (f"Darboğaz adayı: {bn['bottleneck_station_id']}." if bn["bottleneck_station_id"]
          else "Belirgin bir darboğaz istasyonu tespit edilmedi."),
     ]
-    empty_modelled = "boş seyir" not in baseline_sim.not_modelled
+    empty_modelled = empty_travel_modelled(baseline_sim)
     if empty_modelled:
-        total = k.total_travel_distance_m + k.empty_travel_distance_m
-        share = k.empty_travel_distance_m / total * 100 if total > 0 else 0.0
+        share = empty_travel_share(k.total_travel_distance_m, k.empty_travel_distance_m) * 100
         bullets.append(f"Simülasyonda boş seyir {k.empty_travel_distance_m:.0f} m, yüklü taşıma "
                        f"{k.total_travel_distance_m:.0f} m (boş seyrin payı %{share:.1f}).")
     if opt is None:
@@ -513,7 +519,9 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         p11: list[str] = []
         t11 = [_table("improvement", "Anahtar KPI'lar", ["KPI", "birim", "mevcut", "senaryo", "fark %"], rows,
                       internal=[d.name for d in main])]
-        if project.cost is None or comparison.savings is None:
+        if not comparison.comparable:
+            p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: koşulardan yalnız birinde boş seyir modellendi.")
+        elif project.cost is None or comparison.savings is None:
             p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: proje için maliyet verisi (CostConfig) tanımlı değil.")
         else:
             cur = project.cost.currency
@@ -522,7 +530,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                 ["mevcut durum taşıma maliyeti", sv["baseline_travel_cost_per_hour"]],
                 ["senaryo taşıma maliyeti", sv["scenario_travel_cost_per_hour"]],
                 ["tasarruf", sv["travel_cost_per_hour"]]]))
-            p11.append("Tasarruf yalnız taşıma mesafesi x birim maliyetten hesaplanır."
+            p11.append("Tasarruf yalnız katedilen mesafe (yüklü + boş seyir) x birim maliyetten hesaplanır."
                        + (" Birim maliyetler VARSAYIMSALDIR." if project.cost.assumed else ""))
             p11.append(f"ROI {NOT_COMPUTED}: yatırım/yeniden yerleşim maliyeti verisi şemada tanımlı değil.")
         sections.append(_section(11, "improvement_kpis", paragraphs=p11, tables=t11))   # KPI değişim grafiği 10. bölümde

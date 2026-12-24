@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 from backend import services
 from backend.database.session import configure_database
 from backend.reporting import builder
+from backend.schemas import OptimizationConfig
 from frontend import state as fstate
 
 APP = str(Path(__file__).resolve().parent.parent / "frontend" / "streamlit_app.py")
@@ -159,6 +160,32 @@ def test_simulation_page_empty_travel(app):
     assert services.get_latest_sim(PID).config.empty_travel is False
     assert not any(m.label.startswith("Boş seyir") for m in app.metric)        # modellenmediyse gösterilmez
     assert any("boş seyir" in i.value for i in app.info)
+
+
+def test_runs_with_different_scope_are_not_called_an_improvement(app):
+    """Biri boş seyirli, biri boş seyirsiz iki koşu: uyarı çıkar, yön ve tasarruf iddiası yapılmaz."""
+    _page(app, "Simulation")
+    _click(app, label="Simülasyonu çalıştır")
+    app.checkbox(key="sim_empty").uncheck()
+    _click(app, label="Simülasyonu çalıştır")
+    _page(app, "Scenario Comparison")
+    assert any("yalnız birinde boş seyir modellendi" in w.value for w in app.warning)
+    assert "Tasarruf ve ROI hesaplanamadı: koşulardan yalnız birinde boş seyir modellendi." in _text(app)
+    assert not any("tasarrufu" in m.label for m in app.metric)
+    rows = next(d.value for d in app.dataframe if "Daha iyi" in d.value.columns).set_index("KPI")
+    assert rows.loc["Verim", "Daha iyi"] == "—"
+
+
+def test_optimization_page_says_single_run_and_warns_on_scope(app):
+    services.run_optimization_for(PID, OptimizationConfig(iterations=20))
+    _click(app, "top_sim")
+    _page(app, "Optimization")
+    assert "tek koşudan gelir" in _text(app) and not app.warning
+    _page(app, "Simulation")
+    app.checkbox(key="sim_empty").uncheck()
+    _click(app, label="Simülasyonu çalıştır")
+    _page(app, "Optimization")
+    assert any("yalnız birinde boş seyir modellendi" in w.value for w in app.warning)
 
 
 def test_export_button_includes_latest_experiment(app):

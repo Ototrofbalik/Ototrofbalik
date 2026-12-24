@@ -1,6 +1,7 @@
 """[SimPy Engineer] Darboğaz analizi ve senaryo karşılaştırması. Tüm sayılar SimResult'tan hesaplanır."""
 from __future__ import annotations
 
+from backend.analytics.kpi_labels import kpi_label
 from backend.schemas import (
     FlowMetrics,
     KpiDelta,
@@ -180,7 +181,8 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
         bci, sci = baseline.ci95.get(k), scenario.ci95.get(k)
         if bci and sci:
             overlap = bci.lo <= sci.hi and sci.lo <= bci.hi
-            notes.append(f"{k}: %95 GA {'örtüşüyor (fark istatistiksel olarak belirsiz)' if overlap else 'örtüşmüyor'}.")
+            notes.append(f"{kpi_label(k)}: %95 güven aralıkları "
+                         f"{'örtüşüyor (fark istatistiksel olarak belirsiz)' if overlap else 'örtüşmüyor'}.")
     savings = None
     if project is not None and project.cost is not None and comparable:
         b = _travel_cost_per_hour(baseline, project)

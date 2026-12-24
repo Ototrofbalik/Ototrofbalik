@@ -175,7 +175,7 @@ def test_api_endpoints(db):
 
 def test_agent_tool(db, tmp_path):
     from backend.agent.tool_executor import ToolExecutor
-    from backend.agent.tool_registry import ToolContext
+    from backend.agent.tool_registry import ToolContext, _report_ctx
 
     ex = ToolExecutor(ToolContext(project_id=db.id, artifact_dir=tmp_path))
     r = ex.execute("t", "run_resource_scenarios", {"replications": 2, "scenarios": [
@@ -185,5 +185,8 @@ def test_agent_tool(db, tmp_path):
     assert [s["name"] for s in r.data["scenarios"]] == ["+1 operatör", "+1 makine (Drilling)"]
     assert r.data["baseline"]["throughput_per_hour"] == saved.baseline.kpis.throughput_per_hour
     assert r.data["findings"] == saved.findings
+    services.run_simulation_for(db.id)
+    report = _report_ctx(ex.ctx, db.id, None)[2]                               # ajan raporu da son deneyi içerir
+    assert next(s["sub"] for s in report["sections"] if s.get("sub"))["bullets"] == saved.findings
     assert ex.execute("t", "run_resource_scenarios", {"scenarios": [{"machine_delta": 1}]}).error_code == "INVALID_ARGS"
     assert ex.execute("t", "run_resource_scenarios", {"scenarios": [{}]}).error_code == "INVALID_ARGS"

@@ -138,6 +138,17 @@ def test_no_cost_means_not_computed(project, baseline, opt):
     assert "savings" not in {t["key"] for s in ctx["sections"] for t in s["tables"]}
 
 
+def test_savings_reason_when_only_one_run_models_empty_travel(project, baseline, opt):
+    """Maliyet verisi VAR; tasarruf model kapsamı farklı olduğu için hesaplanmaz ve gerekçe bunu söyler."""
+    plain = run_simulation(project, baseline["routes"], project.sim_config.model_copy(update={"empty_travel": False}))
+    ctx = builder.build_report_context(project, plain, opt)
+    text = " ".join(x for s in ctx["sections"] if s["id"] == "improvement_kpis" for x in s["paragraphs"])
+    assert "koşulardan yalnız birinde boş seyir modellendi" in text and "maliyet verisi" not in text
+    assert "savings" not in {t["key"] for s in ctx["sections"] for t in s["tables"]}
+    better = {r[0]: r[-1] for r in _table(ctx, "comparison")["rows"]}
+    assert better[kpi_label("throughput_per_hour")] == "—"                    # iyileşme iddiası yok
+
+
 def test_optional_optimization(project, baseline):
     ctx = builder.build_report_context(project, baseline["sim"], None)
     assert len(ctx["sections"]) == 14 and not ctx["has_optimization"]

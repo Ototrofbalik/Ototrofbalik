@@ -62,3 +62,35 @@ F-01…F-07 bulguları düzeltildi; `xfail(strict)` işaretleri kaldırılıp te
 - F-03: `ValueError`/`KeyError` → HTTP 422 (`backend/api/app.py`). F-04: `Project.id` deseni. F-05: `UNKNOWN_STATION` (`backend/pipeline.py`).
 - F-01: çevrimdışı analiz HTML+PDF rapor üretir, sim/optimizasyon/rapor kaydı DB'ye yazılır. F-02: AI metni maskelenir. F-07: `data/artifacts/` ignore.
 Hâlâ DOĞRULANAMADI: gerçek Gemini (kota/backoff), Streamlit görsel doğruluğu, PNG/grafik görsel içeriği.
+
+---
+## Dalga 4 — boş seyir ve kaynak senaryoları
+Yukarıdaki bölümler ilk sürümün denetimidir; oradaki 7.75 adet/saat, 62 ürün gibi demo değerleri boş seyrin modellenmediği motora aittir.
+`SimConfig(empty_travel=False)` ile aynı değerler bugün de çıkar (`test_empty_travel.py`). Yeni varsayılan (seed 42, 8 saat, tek koşu):
+
+| | Boş seyir yok | Boş seyir var |
+|---|---|---|
+| Verim (adet/saat) | 7.75 | 5.25 |
+| Tamamlanan | 62 | 42 |
+| Ort. çevrim (s) | 6618 | 7971.55 |
+| Boş seyir (m) | modellenmedi | 9209 |
+
+Verim düşüşü hata değil: operatör havuzu %91 dolu ve boş yürüyüş bu havuzun süresini yer. Araç hızı büyüdükçe sonuç eski değere yaklaşır (`test_result_converges_to_no_empty_travel_as_speed_grows`).
+Tek koşu düşüşü abartır. 20 tekrar ve ±%20 sürelerle verim 2 operatörde 7.19'dan 6.19'a iner; 3 operatörde 9.87'ye karşı 9.85, yani kayıp neredeyse yoktur (tek seferlik ölçüm).
+
+| Kontrol | Kanıt |
+|---|---|
+| Boş gidiş el hesabı, en yakın boştaki kaynak, ilk konum bilinmiyor = 0 | `tests/test_empty_travel.py` |
+| Konum sürekliliği (araç bir yerde bitip başka yerden başlamaz) ve süre muhasebesi, rastgele tesislerde | `tests/test_empty_travel_invariants.py`; ayrıca 150 rastgele tesislik tek seferlik tarama temiz |
+| Testlerin hatayı yakaladığı | Motora bilerek konan 6 hatanın 6'sı yakalandı (tek seferlik deneme) |
+| Eşleştirilmiş %95 t aralığı el hesabıyla; anlamsız farkta iyi/kötü denmemesi | `tests/test_scenario_experiments.py` |
+| İkizde ışınlanma 0, yol dışı örnek 0 | `tests/test_twin*.py`; bağımsız örnekleme 6740 nokta |
+| Ekrandaki ve rapordaki senaryo sayıları deney nesnesiyle birebir | `tests/test_scenario_ui.py`, `tests/test_scenario_figures.py`, `tests/test_reports.py` |
+
+Demo senaryo sonucu (20 tekrar, seed 42–61, işlem süreleri ±%20): mevcut 6.19 adet/saat; +1 operatör +3.66 [3.35, 3.98]; +1 forklift ve +1 makine (Drilling) belirsiz; +1 operatör ve +1 makine +4.07 [3.67, 4.47].
+
+Tek koşu yanıltabilir: en iyi yerleşimin verim etkisi seed 42'de +2.4 adet/saat görünür, 20 tekrarda (±%20 süreler) +0.72 [0.61, 0.84] çıkar. Arayüz ve rapor bu yüzden tek koşu uyarısı gösterir.
+
+Kapsam dışı: eklenen makinenin kapladığı alan, yatırım ve işçilik maliyeti, araçların iş bitince park yerine dönmesi, trafik çakışması, arıza, vardiya.
+
+SON_KOSU
