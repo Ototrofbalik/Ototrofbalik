@@ -19,12 +19,11 @@ from backend.schemas import (
     ScenarioExperiment,
     ScenarioExperimentConfig,
     ScenarioOutcome,
+    SimConfig,
     SimResult,
     VehicleType,
 )
-from backend.simulation.engine import SimulationError, run_simulation
-
-VEHICLE_TR = {VehicleType.OPERATOR: "operatör", VehicleType.FORKLIFT: "forklift", VehicleType.AGV: "AGV"}
+from backend.simulation.engine import VEHICLE_TR, SimulationError, _validate, run_simulation
 
 
 def scenario_name(project: Project, vehicle_delta: dict[VehicleType, int], station_delta: dict[str, int]) -> str:
@@ -57,21 +56,21 @@ def apply_scenario(project: Project, sc: ResourceScenario) -> Project:
     known = {r.vehicle for r in project.sim_config.resources}
     for v, n in sc.vehicle_delta.items():
         if n and v not in known:
-            raise SimulationError(f"Senaryo {sc.name!r}: projede {VEHICLE_TR[v]} kaynağı tanımlı değil (hız ve süreleri bilinmiyor).")
+            raise SimulationError(f"Senaryo '{sc.name}': projede {VEHICLE_TR[v]} kaynağı tanımlı değil (hız ve süreleri bilinmiyor).")
     for r in project.sim_config.resources:
         n = r.count + sc.vehicle_delta.get(r.vehicle, 0)
         if n < 0:
-            raise SimulationError(f"Senaryo {sc.name!r}: {VEHICLE_TR[r.vehicle]} adedi {n} olamaz.")
+            raise SimulationError(f"Senaryo '{sc.name}': {VEHICLE_TR[r.vehicle]} adedi {n} olamaz.")
         resources.append(r.model_copy(update={"count": n}))
     ids = {w.id for w in project.layout.workstations}
     unknown = sorted(set(sc.station_capacity_delta) - ids)
     if unknown:
-        raise SimulationError(f"Senaryo {sc.name!r}: bilinmeyen istasyon {unknown}.")
+        raise SimulationError(f"Senaryo '{sc.name}': bilinmeyen istasyon {unknown}.")
     stations = []
     for w in project.layout.workstations:
         c = w.capacity + sc.station_capacity_delta.get(w.id, 0)
         if c < 1:
-            raise SimulationError(f"Senaryo {sc.name!r}: {w.name} makine adedi {c} olamaz.")
+            raise SimulationError(f"Senaryo '{sc.name}': {w.name} makine adedi {c} olamaz.")
         stations.append(w.model_copy(update={"capacity": c}))
     return project.model_copy(update={
         "layout": project.layout.model_copy(update={"workstations": stations}),
@@ -111,11 +110,22 @@ def run_scenario_experiment(project: Project, routes: RouteSet, config: Scenario
     ids = [s.id for s in config.scenarios]
     if len(set(ids)) != len(ids):
         raise SimulationError("Senaryo kimlikleri benzersiz olmalıdır.")
-    variants = [apply_scenario(project, s) for s in config.scenarios]      # hatalı senaryo hiç koşmadan bildirilir
     upd = {"replications": config.replications, "processing_variability": config.processing_variability}
 
+    def cfg(p: Project) -> SimConfig:
+        return p.sim_config.model_copy(update=upd)
+
     def sim(p: Project) -> SimResult:
-        return run_simulation(p, routes, p.sim_config.model_copy(update=upd), record_events=False)
+        return run_simulation(p, routes, cfg(p), record_events=False)
+
+    variants = []
+    for sc in config.scenarios:              # hatalı senaryo hiçbir koşu başlamadan, adıyla bildirilir
+        p = apply_scenario(project, sc)
+        try:
+            _validate(p, routes, cfg(p))
+        except SimulationError as exc:
+            raise SimulationError(f"Senaryo '{sc.name}': {exc}") from exc
+        variants.append(p)
 
     base = sim(project)
     outcomes = []

@@ -41,6 +41,7 @@ from backend.schemas import (
 )
 
 MAX_EVENTS = 100_000   # replikasyon 0 olay logu üst sınırı
+VEHICLE_TR = {VehicleType.OPERATOR: "operatör", VehicleType.FORKLIFT: "forklift", VehicleType.AGV: "AGV"}   # hata/bulgu metinleri
 
 
 class SimulationError(ValueError):
@@ -135,7 +136,7 @@ class _RepOut:
 def _validate(project: Project, routes: RouteSet, cfg: SimConfig) -> dict[VehicleType, ResourceConfig]:
     layout = project.layout
     if cfg.warmup_s >= cfg.duration_s:
-        raise SimulationError("warmup_s, duration_s değerinden küçük olmalıdır.")
+        raise SimulationError("Isınma süresi toplam süreden kısa olmalıdır.")
     if cfg.arrival not in ("poisson", "deterministic"):
         raise SimulationError(f"Bilinmeyen varış modeli: {cfg.arrival!r}")
     if not (cfg.processing_variability == "deterministic" or cfg.processing_variability.startswith("triangular")):
@@ -168,11 +169,14 @@ def _validate(project: Project, routes: RouteSet, cfg: SimConfig) -> dict[Vehicl
                 raise RouteUnavailableError(f"Rota ulaşılamaz: {a.station_id} -> {b.station_id} ({v.value}).")
             rc = res_by_v.get(v)
             if rc is None or rc.count < 1:
-                raise SimulationError(f"{v.value} taşıma kaynağı tanımlı değil/adet 0 ({a.station_id} -> {b.station_id}).")
+                raise SimulationError(f"{layout.station(a.station_id).name} -> {layout.station(b.station_id).name} taşıması için "
+                                      f"{VEHICLE_TR[v]} gerekiyor ama adedi 0 veya tanımlı değil.")
     if need_operator:
         rc = res_by_v.get(VehicleType.OPERATOR)
         if rc is None or rc.count < 1:
-            raise SimulationError("requires_operator istasyonu var ama operatör kaynağı (count>=1) tanımlı değil.")
+            names = ", ".join(w.name for w in layout.workstations if w.requires_operator and any(
+                s.station_id == w.id for p in project.products for s in p.route))
+            raise SimulationError(f"Operatör isteyen istasyonlar ({names}) için en az 1 operatör gerekir.")
     return res_by_v
 
 

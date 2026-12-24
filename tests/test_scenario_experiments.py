@@ -117,8 +117,12 @@ def test_invalid_scenarios_are_rejected(demo):
             apply_scenario(p, bad)
     with pytest.raises(SimulationError, match="benzersiz"):
         run_scenario_experiment(p, routes, ScenarioExperimentConfig(scenarios=[sc(v={OP: 1}), sc(v={OP: 2})]))
-    with pytest.raises(SimulationError):       # 2 operatörden 2 eksiltince operatör isteyen istasyon çalışamaz
-        run_scenario_experiment(p, routes, ScenarioExperimentConfig(scenarios=[sc(v={OP: -2})]))
+    # 2 operatörden 2 (1 forkliftten 1) eksiltince çalışamaz: hangi senaryo, ne eksik — kullanıcı diliyle
+    for d, msg in (({OP: -2}, "Senaryo 's1'.*(Operatör isteyen istasyonlar|için operatör gerekiyor)"),
+                   ({FK: -1}, "Senaryo 's1'.*Raw Material -> Cutting taşıması için forklift gerekiyor")):
+        with pytest.raises(SimulationError, match=msg) as err:
+            run_scenario_experiment(p, routes, ScenarioExperimentConfig(scenarios=[sc(v=d)]))
+        assert not any(w in str(err.value) for w in ("requires_operator", "count", "vehicle", "SimulationError"))
 
 
 def test_suggestions_and_names(demo):
