@@ -23,6 +23,7 @@ from backend.analytics.heatmaps import (
     station_time_utilization,
 )
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.scenario_figures import signed, throughput_figure, verdict
 from backend.layout.validation import validate_layout
 from backend.reporting.labels import (
     algorithm_label,
@@ -40,11 +41,14 @@ from backend.reporting.labels import (
 from backend.routing.engine import compute_flow_metrics, compute_routes, derive_flow_edges
 from backend.schemas import (
     FlowMetrics,
+    Layout,
     LayoutAlternative,
     OptimizationResult,
     Project,
     RouteSet,
     ScenarioComparison,
+    ScenarioExperiment,
+    ScenarioOutcome,
     SimResult,
 )
 from backend.spaghetti.chart import (
@@ -137,8 +141,96 @@ def _reduction_pct(base: float, alt: float) -> float | None:
     return (base - alt) / base * 100.0 if base > 0 else None
 
 
+def _comma(x: float, nd: int = 2) -> str:
+    return f"{x:.{nd}f}".replace(".", ",")
+
+
+def _ordered(exp: ScenarioExperiment) -> list[ScenarioOutcome]:
+    by_id = {o.scenario.id: o for o in exp.outcomes}
+    return [by_id[i] for i in exp.ranking]
+
+
+def _scenario_common(o: ScenarioOutcome, names: dict[str, str]) -> tuple[str, float | None, str]:
+    """(en dolu kaynak, doluluğu 0–1, darboğaz istasyonunun adı)."""
+    top = max(o.sim.resources, key=lambda r: r.utilization, default=None)
+    bid = o.sim.bottleneck_station_id
+    return (vehicle_label(top.vehicle.value) if top else "—", top.utilization if top else None,
+            names.get(bid, bid) if bid else "—")
+
+
+SCENARIO_COLUMNS = ["Senaryo", "Verim (adet/saat)", "Verim farkı ve %95 aralık (adet/saat)",
+                    "Çevrim süresi farkı (s)", "WIP farkı", "En dolu kaynak ve doluluğu", "Darboğaz istasyonu"]
+
+
+def scenario_rows(exp: ScenarioExperiment, layout: Layout) -> list[list[str]]:
+    """Gösterim satırları (arayüz, HTML, PDF ortak): mevcut durum + ranking sırasıyla senaryolar.
+    Anlamlı olmayan fark "belirsiz" yazılır; iyi/kötü denmez."""
+    names = {w.id: w.name for w in layout.workstations}
+
+    def diff(o: ScenarioOutcome, name: str, nd: int) -> str:
+        d = o.delta(name)
+        if d is None:
+            return "—"
+        return signed(d.mean, nd) if d.significant else "belirsiz"
+
+    rows = []
+    for o in [exp.baseline, *_ordered(exp)]:
+        res, util, station = _scenario_common(o, names)
+        busiest = res if util is None else f"{res} %{_comma(util * 100, 0)}"
+        if o.scenario is None:
+            rows.append(["Mevcut durum", _comma(o.kpis.throughput_per_hour), "—", "—", "—", busiest, station])
+            continue
+        d = o.delta("throughput_per_hour")
+        gap = f"{signed(d.mean)} [{signed(d.lo)}; {signed(d.hi)}]"
+        rows.append([o.scenario.name, _comma(o.kpis.throughput_per_hour),
+                     gap if d.significant else f"belirsiz: {gap}",
+                     diff(o, "avg_cycle_time_s", 0), diff(o, "avg_wip", 2), busiest, station])
+    return rows
+
+
+def _scenario_numeric(exp: ScenarioExperiment, layout: Layout) -> tuple[list[str], list[list[Any]]]:
+    """Excel için sayısal hücreli tablo (yuvarlanmamış değerler)."""
+    names = {w.id: w.name for w in layout.workstations}
+    cols = ["Senaryo", "Verim (adet/saat)", "Verim farkı", "Alt sınır (%95)", "Üst sınır (%95)", "Verim sonucu",
+            "Çevrim süresi farkı (s)", "Çevrim sonucu", "WIP farkı", "WIP sonucu", "En dolu kaynak", "Doluluk (0–1)",
+            "Darboğaz istasyonu"]
+    rows = []
+    for o in [exp.baseline, *_ordered(exp)]:
+        res, util, station = _scenario_common(o, names)
+        if o.scenario is None:
+            rows.append(["Mevcut durum", o.kpis.throughput_per_hour, *[None] * 8, res, util, station])
+            continue
+        t, c, w = (o.delta(n) for n in ("throughput_per_hour", "avg_cycle_time_s", "avg_wip"))
+        rows.append([o.scenario.name, o.kpis.throughput_per_hour, t.mean, t.lo, t.hi, verdict(t), c.mean, verdict_of(c),
+                     w.mean, verdict_of(w), res, util, station])
+    return cols, rows
+
+
+def verdict_of(d: Any) -> str:
+    """Yönü KPI'ya göre değişen farklar (çevrim süresi, WIP: azalış iyidir)."""
+    return {True: "iyileşme", False: "kötüleşme", None: "belirsiz"}[d.better]
+
+
+NO_EXPERIMENT = ("Kaynak senaryosu deneyi çalıştırılmadı: bu yerleşim için kayıtlı deney yok. "
+                 "Sonuç tahmin edilmez.")
+
+
+def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, figs: dict[str, dict]) -> dict:
+    block: dict[str, Any] = {"id": "resource_scenarios", "title": "Kaynak senaryoları", "paragraphs": [],
+                             "bullets": [], "tables": [], "figures": [], "notes": [], "figures_first": True}
+    if exp is None or exp.layout_id != layout.id:
+        block["paragraphs"] = [NO_EXPERIMENT]
+        return block
+    figs["scenarios"] = {"caption": "Kaynak senaryoları: verim farkı ve %95 aralık",
+                         "fig": throughput_figure(exp, layout)}
+    table = _table("scenarios", "Senaryo sonuçları", SCENARIO_COLUMNS, scenario_rows(exp, layout))
+    table["xl"] = _scenario_numeric(exp, layout)
+    block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=list(exp.notes))
+    return block
+
+
 def build_report_context(project: Project, baseline_sim: SimResult, opt: OptimizationResult | None,
-                         ai_text: str | None = None) -> dict:
+                         ai_text: str | None = None, experiment: ScenarioExperiment | None = None) -> dict:
     """14 bölümlük bağlam; TÜM sayılar kaynak nesnelerden okunur (hiçbir sayı elle yazılmaz).
 
     opt=None: optimizasyon çalıştırılmadı (Önerilen Yerleşim / Karşılaştırma bölümleri bunu açıkça söyler).
@@ -225,6 +317,12 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         (f"Darboğaz adayı: {bn['bottleneck_station_id']}." if bn["bottleneck_station_id"]
          else "Belirgin bir darboğaz istasyonu tespit edilmedi."),
     ]
+    empty_modelled = "boş seyir" not in baseline_sim.not_modelled
+    if empty_modelled:
+        total = k.total_travel_distance_m + k.empty_travel_distance_m
+        share = k.empty_travel_distance_m / total * 100 if total > 0 else 0.0
+        bullets.append(f"Simülasyonda boş seyir {k.empty_travel_distance_m:.0f} m, yüklü taşıma "
+                       f"{k.total_travel_distance_m:.0f} m (boş seyrin payı %{share:.1f}).")
     if opt is None:
         bullets.append("Optimizasyon çalıştırılmadı; iyileştirme önerisi yok.")
     elif best is None:
@@ -268,6 +366,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                   + (" (varsayımsal birim maliyet)." if project.cost and project.cost.assumed else "."))
     else:
         p4.append(f"Taşıma maliyeti {NOT_COMPUTED} (maliyet verisi yok).")
+    p4.append("Buradaki taşıma mesafeleri (D_total) yalnız yüklü taşımayı kapsar; boş seyir simülasyon "
+              "sonuçlarında ayrıca verilir.")
     if routes.unreachable:
         p4.append("ULAŞILAMAYAN rotalar: " + "; ".join(f"{a}->{b} ({v})" for a, b, v in routes.unreachable))
     figs["heatmap_from_to"] = {"caption": "From-To ısı haritası (m/saat; sıra = ürün rotası)",
@@ -304,7 +404,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
 
     # 7 ---------------------------------------------------------------- Sim sonuçları
     kpi_values = k.model_dump()
-    kpi_rows = [[kpi_label(n), v, _kpi_unit(n)] for n, v in kpi_values.items()]
+    unmodelled = () if empty_modelled else ("empty_travel_distance_m", "avg_empty_wait_s")
+    kpi_rows = [[kpi_label(n), "modellenmedi" if n in unmodelled else v, _kpi_unit(n)] for n, v in kpi_values.items()]
     et = Counter(e.type.value for e in baseline_sim.events)
     t7 = [
         _table("kpis", "KPI'lar (mevcut durum)", ["KPI", "değer", "birim"], kpi_rows, internal=list(kpi_values)),
@@ -314,9 +415,9 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                [[s.station_id, s.utilization, s.avg_queue_wait_s, s.max_queue_len, s.processed, s.avg_process_s,
                  s.avg_setup_s] for s in baseline_sim.stations]),
         _table("resource_stats", "Kaynak istatistikleri",
-               ["araç", "kullanım", "mesafe (m)", "meşgul (s)", "boş seyir (m)"],
-               [[vehicle_label(r.vehicle.value), r.utilization, r.distance_m, r.busy_s, r.empty_travel_m]
-                for r in baseline_sim.resources]),
+               ["araç", "kullanım", "yüklü mesafe (m)", "meşgul (s)", "boş seyir (m)"],
+               [[vehicle_label(r.vehicle.value), r.utilization, r.distance_m, r.busy_s,
+                 r.empty_travel_m if empty_modelled else "modellenmedi"] for r in baseline_sim.resources]),
         _table("event_summary", "Olay özeti (replikasyon 0)", ["olay tipi", "adet"],
                [[event_label(t), n] for t, n in sorted(et.items())]),
     ]
@@ -339,7 +440,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                ["sıra", "istasyon", "skor", "kullanım", "ort. kuyruk bekleme (s)", "maks. kuyruk", "doygun"],
                [[r["rank"], r["station_id"], r["score"], r["utilization"], r["avg_queue_wait_s"], r["max_queue_len"],
                  r["saturated"]] for r in bn["ranking"]]),
-        _table("resource_constraints", "Kaynak kısıtları", ["araç", "kullanım", "mesafe (m)", "doygun"],
+        _table("resource_constraints", "Kaynak kısıtları", ["araç", "kullanım", "yüklü mesafe (m)", "doygun"],
                [[vehicle_label(r["vehicle"]), r["utilization"], r["distance_m"], r["saturated"]]
                 for r in bn["resource_constraints"]])],
         figures=["time_breakdown", "heatmap_queue"]))
@@ -396,6 +497,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                      "—" if d.better is None else ("evet" if d.better else "hayır")] for d in comparison.deltas],
                    internal=[d.name for d in comparison.deltas])],
             figures=["kpi_deltas", "heatmap_compare"]))
+
+    sections[-1]["sub"] = _scenario_block(experiment, layout, figs)
 
     # 11 --------------------------------------------------------------- İyileştirme KPI'ları
     if comparison is None:
@@ -464,6 +567,11 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                  ["Alternatifler simüle edildi", oc.simulate_alternatives]]
     if comparison is not None:
         meth += [["Karşılaştırma seed", comparison.seed], ["Ortak rastgele sayı (CRN)", comparison.same_seed]]
+    if experiment is not None and experiment.layout_id == layout.id:
+        seed0 = experiment.baseline.sim.seed
+        meth += [["Kaynak senaryosu tekrar sayısı", experiment.config.replications],
+                 ["Kaynak senaryosu seed aralığı", f"{seed0}–{seed0 + experiment.config.replications - 1}"],
+                 ["Kaynak senaryosu işlem süresi", variability_label(experiment.config.processing_variability.split("(")[0])]]
     sections.append(_section(14, "methodology", paragraphs=[
         "Aynı proje, aynı seed ve parametrelerle simülasyon ve rotalama yeniden çalıştırıldığında aynı sonuçlar "
         "elde edilir. Hesaplamalar domain modüllerinde yapılır; rapor yalnız bu sonuçları sunar.",
@@ -492,7 +600,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                      "routes": routes, "best_routes": best_routes, "comparison": comparison,
                      "validation": validation,
                      "util_grid": util_grid, "queue_avg_grid": queue_avg_grid, "queue_max_grid": queue_max_grid,
-                     "from_to": ft_matrix},
+                     "from_to": ft_matrix, "experiment": experiment},
     }
 
 

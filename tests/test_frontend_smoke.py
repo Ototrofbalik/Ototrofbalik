@@ -203,8 +203,10 @@ def test_simulation_page_keeps_not_modelled_info(app):
     _top(app, "top_sim")
     _go(app, "Simulation")
     text = "\n".join(i.value for i in app.info)
-    for item in ("arıza", "trafik çakışması", "vardiya", "boş seyir", "FIFO", "Temin süresi"):
+    for item in ("arıza", "trafik çakışması", "vardiya", "FIFO", "Temin süresi", "Boş seyir modellendi"):
         assert item in text
+    missing = next(line for line in text.splitlines() if "Modellenmeyenler" in line)
+    assert "boş seyir" not in missing                  # boş seyir artık modelleniyor
     assert "empty_travel_m" not in text
 
 

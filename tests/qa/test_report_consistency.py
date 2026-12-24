@@ -105,8 +105,8 @@ def test_html_kpi_table_equals_simresult(html, analysis):
     assert set(rows) == {kpi_label(n) for n in k} and len(rows) == len(k)
     for name, v in k.items():
         assert num(rows[kpi_label(name)]) == pytest.approx(v, abs=0.006), name      # tablo 2 ondalık gösterir
-    assert num(rows[kpi_label("completed")]) == analysis.baseline_sim.kpis.completed == 62
-    assert num(rows[kpi_label("throughput_per_hour")]) == pytest.approx(7.75)
+    assert num(rows[kpi_label("completed")]) == analysis.baseline_sim.kpis.completed == 42
+    assert num(rows[kpi_label("throughput_per_hour")]) == pytest.approx(5.25)     # boş seyir modelli motor
 
 
 def test_html_executive_summary_numbers(html, analysis):
@@ -188,7 +188,7 @@ def test_excel_cells_equal_simresult_and_flow(report_bundle, analysis):
 
     wb = load_workbook(report_bundle["xlsx"], data_only=True)
     assert wb.sheetnames == ["Proje", "KPI", "İstasyonlar", "From-To", "Darboğaz", "Olay Özeti", "Alternatifler",
-                             "Karşılaştırma", "Metodoloji", "Saatlik Doluluk", "Saatlik Kuyruk", "From-To Matrisi"]
+                             "Karşılaştırma", "Kaynak Senaryoları", "Metodoloji", "Saatlik Doluluk", "Saatlik Kuyruk", "From-To Matrisi"]
     kpi_rows: dict = {}
     for r in wb["KPI"].iter_rows(values_only=True):       # ilk tablo = baseline KPI'ları (sonrakiler 'improvement')
         if r and r[0]:

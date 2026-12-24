@@ -10,6 +10,8 @@
   h1, h2 { font-family: {{ theme.FONT_DISPLAY|safe }}; color: {{ theme.CARBON }}; line-height: 1.25; }
   h1 { font-size: 28px; font-weight: 500; margin: 0 0 8px; }
   h2 { font-size: 20px; font-weight: 500; margin: 0 0 16px; }
+  h3 { font-size: 17px; font-weight: 500; color: {{ theme.CARBON }}; margin: 40px 0 12px; }
+  .note { font-size: 12px; color: {{ theme.PEWTER }}; }
   section { margin-top: 64px; }
   p, li { max-width: 72ch; }
   ul { padding-left: 20px; }
@@ -49,6 +51,28 @@
       <figcaption>{{ figs[key].caption }}</figcaption>
     </figure>
     {% endfor %}
+    {% if s.sub %}
+    {% set u = s.sub %}
+    <div id="{{ u.id }}">
+      <h3>{{ u.title }}</h3>
+      {% for p in u.paragraphs %}<p>{{ p }}</p>{% endfor %}
+      {% if u.bullets %}<ul>{% for b in u.bullets %}<li>{{ b }}</li>{% endfor %}</ul>{% endif %}
+      {% for key in u.figures %}
+      <figure>
+        <img alt="{{ figs[key].caption }}" src="data:image/png;base64,{{ figs[key].b64 }}">
+        <figcaption>{{ figs[key].caption }}</figcaption>
+      </figure>
+      {% endfor %}
+      {% for t in u.tables %}
+      <div class="scroll"><table>
+        <caption>{{ t.caption }}</caption>
+        <thead><tr>{% for c in t.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for r in t.rows %}<tr>{% for v in r %}<td>{{ v|fmt }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table></div>
+      {% endfor %}
+      {% for n in u.notes %}<p class="note">{{ n }}</p>{% endfor %}
+    </div>
+    {% endif %}
   </section>
   {% endfor %}
 </main>

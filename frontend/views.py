@@ -13,6 +13,7 @@ from backend.analytics.bottleneck import analyze_bottlenecks, compare_results
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import from_to_matrix, station_time_queue, station_time_utilization
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.scenario_figures import throughput_figure
 from backend.config import get_settings
 from backend.layout import editing
 from backend.layout.validation import validate_layout
@@ -22,12 +23,15 @@ from backend.routing.engine import compute_routes, derive_flow_edges
 from backend.schemas import (
     OptimizationConfig,
     Point,
+    ResourceScenario,
     Rotation,
+    ScenarioExperimentConfig,
     SimConfig,
     StationKind,
     VehicleType,
     Workstation,
 )
+from backend.simulation.experiments import scenario_name
 from backend.spaghetti.chart import before_after_figure, heatmap_figure, layout_figure, spaghetti_figure
 from frontend import actions, ai_panel, hero, labels, state
 from frontend.state import Ctx
@@ -407,11 +411,14 @@ def simulation(ctx: Ctx) -> None:
             spd = cc[1].number_input(f"{labels.vehicle_label(r.vehicle)} hızı (m/s)", min_value=0.1, value=float(r.speed_mps),
                                      key=f"sim_spd_{r.vehicle.value}")
             res_inputs.append((r, int(cnt), spd))
+        empty = st.checkbox("Boş seyri modelle", value=base.empty_travel, key="sim_empty",
+                            help="Araç ve operatör yeni işe bulunduğu yerden boş gider.")
         go_ = st.form_submit_button("Simülasyonu çalıştır")
     if go_:
         try:
             cfg: SimConfig = base.model_copy(update={
                 "duration_s": dur * 3600, "warmup_s": warm * 3600, "seed": int(seed), "replications": int(reps),
+                "empty_travel": empty,
                 "resources": [r.model_copy(update={"count": n, "speed_mps": s}) for r, n, s in res_inputs]})
             SimConfig.model_validate(cfg.model_dump())
         except Exception as exc:  # noqa: BLE001
@@ -430,6 +437,12 @@ def simulation(ctx: Ctx) -> None:
     c[1].metric("Tamamlanan", k.completed)
     c[2].metric("Ort. çevrim (s)", f"{k.avg_cycle_time_s:.0f}")
     c[3].metric("Ort. WIP", f"{k.avg_wip:.2f}")
+    if "boş seyir" not in sim.not_modelled:
+        total = k.total_travel_distance_m + k.empty_travel_distance_m
+        c = st.columns(4)
+        c[0].metric("Yüklü taşıma (m)", f"{k.total_travel_distance_m:.0f}")
+        c[1].metric("Boş seyir (m)", f"{k.empty_travel_distance_m:.0f}")
+        c[2].metric("Boş seyir payı (%)", f"{k.empty_travel_distance_m / total * 100 if total > 0 else 0.0:.1f}")
     st.caption(f"Seed {sim.seed}, replikasyon {sim.config.replications}.")
     st.info("\n".join([f"**Modellenmeyenler:** {', '.join(sim.not_modelled)}.", ""]
                       + [f"- {labels.sim_note(n)}" for n in sim.notes]))
@@ -576,15 +589,101 @@ def _occupancy_compare(before_sim, before_layout, after_sim, after_layout, key: 
         _chart(fig, key)
 
 
+def _scenario_form(p, has_sim: bool) -> tuple[bool, list[ResourceScenario], str | None, int]:
+    """(gönderildi mi, senaryolar, form hatası, tekrar). Öneriler işaretli gelir; adet farkı girildiyse
+    kullanıcının senaryosu da koşuya katılır."""
+    ok, suggested = state.guarded("Senaryo önerisi", services.suggest_resource_scenarios, p.id)
+    suggested = suggested if ok else []
+    names = labels.station_names(p.layout)
+    with st.form("scenario_form"):
+        st.markdown("Denenecek senaryolar")
+        picked = [s for s in suggested
+                  if st.checkbox(s.name, value=True, key=f"sc_pick_{p.id}_{p.layout.id}_{s.name}")]
+        if not has_sim:
+            st.caption("Simülasyon çalıştırılınca darboğaz istasyonuna makine ekleme de önerilir.")
+        st.markdown("Kendi senaryonuz (mevcut adede göre fark; 0 = değişiklik yok)")
+        resources = p.sim_config.resources
+        c = st.columns(max(len(resources), 1))
+        vehicle_delta = {}
+        for col, r in zip(c, resources, strict=False):
+            vehicle_delta[r.vehicle] = int(col.number_input(
+                f"{labels.vehicle_label(r.vehicle)} (şu an {r.count})", min_value=-int(r.count), value=0, step=1,
+                key=f"sc_delta_{p.id}_{r.vehicle.value}"))
+        c = st.columns(2)
+        capacity = {w.id: w.capacity for w in p.layout.workstations}
+        station = c[0].selectbox("Makine eklenecek istasyon", list(capacity), index=None, placeholder="İstasyon seçin",
+                                 format_func=lambda i: f"{names[i]} (şu an {capacity[i]})",
+                                 key=f"sc_station_{p.id}_{p.layout.id}")
+        machines = int(c[1].number_input("Makine adedi farkı", value=0, step=1, key=f"sc_machines_{p.id}"))
+        reps = int(st.number_input("Tekrar sayısı", min_value=2, max_value=100, value=20, step=1, key="sc_reps",
+                                   help="Her senaryo bu kadar tekrar koşulur; çok tekrar aralığı daraltır."))
+        sent = st.form_submit_button("Senaryoları çalıştır", type="primary")
+
+    if machines and station is None:
+        return sent, [], "Makine adedi farkı girdiniz; istasyonu da seçin.", reps
+    vehicles = {k: n for k, n in vehicle_delta.items() if n}
+    stations = {station: machines} if machines else {}
+    scenarios = list(picked)
+    same = any({k: n for k, n in s.vehicle_delta.items() if n} == vehicles
+               and {k: n for k, n in s.station_capacity_delta.items() if n} == stations for s in scenarios)
+    if (vehicles or stations) and not same:
+        scenarios.append(ResourceScenario(id="custom", name=scenario_name(p, vehicles, stations),
+                                          vehicle_delta=vehicles, station_capacity_delta=stations))
+    error = None if scenarios else "En az bir senaryo işaretleyin veya kendi senaryonuzda bir adet farkı girin."
+    return sent, scenarios, error, reps
+
+
+def _scenario_results(exp, layout) -> None:
+    _section("Bulgular", 24)
+    st.markdown("\n".join(f"- {f}" for f in exp.findings))
+    ok, fig = state.guarded("Senaryo grafiği", throughput_figure, exp, layout)
+    if ok:
+        _chart(fig, "sc_fig")
+    with st.container(key="sc_table"):
+        st.table([dict(zip(builder.SCENARIO_COLUMNS, row, strict=True))
+                  for row in builder.scenario_rows(exp, layout)], hide_index=True)
+    for n in exp.notes:
+        st.caption(n)
+
+
+def _resource_scenarios(ctx: Ctx) -> None:
+    p = ctx.project
+    assert p is not None
+    _section("Kaynak senaryoları", 0)
+    st.write("Operatör, araç veya makine eklemenin verime etkisini mevcut durumla aynı rastgelelikle karşılaştırır. "
+             "Proje ayarları ve yerleşim değişmez.")
+    sent, scenarios, error, reps = _scenario_form(p, ctx.sim is not None)
+    if sent:
+        if error:
+            st.error(error)
+        else:
+            with st.spinner("Senaryolar çalışıyor..."):
+                ok, _ = state.guarded("Senaryo deneyi", lambda: services.run_scenario_experiment_for(
+                    p.id, ScenarioExperimentConfig(scenarios=scenarios, replications=reps)))
+            if ok:
+                st.rerun()
+    ok, latest = state.guarded("Senaryo sonucu", services.get_latest_scenario_experiment, p.id, p.layout.id)
+    if ok and latest is None:
+        st.caption("Bu yerleşim için henüz senaryo sonucu yok.")
+    elif ok:
+        _scenario_results(latest[1], p.layout)
+
+
 def scenario_comparison(ctx: Ctx) -> None:
     if not _need_project(ctx):
         return
+    _resource_scenarios(ctx)
+    _section("Simülasyon kayıtlarını karşılaştır", 48)
+    _run_comparison(ctx)
+
+
+def _run_comparison(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
     if ctx.sim is not None and ctx.opt and ctx.opt[1].baseline_layout_id == p.layout.id:
         best = next((a for a in ctx.opt[1].alternatives if a.id == ctx.opt[1].best_alternative_id), None)
         if best is not None and best.sim is not None:
-            _section("Saatlik doluluk: mevcut / en iyi alternatif (ortak renk ölçeği)", 0)
+            _section("Saatlik doluluk: mevcut / en iyi alternatif (ortak renk ölçeği)")
             _occupancy_compare(ctx.sim, p.layout, best.sim, best.layout, "cmp_hm_best", ("Mevcut", labels.alt_label(best)))
     runs = services.list_simulation_runs(p.id)
     if len(runs) < 2:
@@ -658,6 +757,9 @@ def reports(ctx: Ctx) -> None:
         st.info("Rapor için önce bir simülasyon çalıştırın.")
     if ctx.opt is None:
         st.caption("Optimizasyon sonucu yok: ilgili bölümler 'çalıştırılmadı' olarak yazılır.")
+    if services.get_latest_scenario_experiment(p.id, p.layout.id) is None:
+        st.caption("Kaynak senaryosu deneyi yok: rapor bu bölüme 'çalıştırılmadı' yazar. "
+                   "Scenario Comparison sayfasından çalıştırabilirsiniz.")
     if st.button("Rapor üret", key="rep_go", disabled=not fmts):
         if state.generate_report(p.id, fmts, ai_text):
             st.rerun()
