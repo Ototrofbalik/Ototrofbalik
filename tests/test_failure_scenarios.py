@@ -58,6 +58,14 @@ def test_added_machine_fails_like_the_others(exp):
     assert exp.baseline.sim.config.failures == {"cut": OFTEN, "drill": OFTEN}
 
 
+def test_bottleneck_is_the_station_with_the_least_capacity_left(exp):
+    """Arıza payı düşülünce saatte işlenebilen parti: Drilling 3600 / 320 x 0,8 = 9, Cutting 3600 / 255 x 0,8 = 11,3 (varış 11).
+    Cutting hattın başında olduğu için daha çok parti görür ve daha dolu durur; kapasitesi yetmeyen Drilling'dir."""
+    b = {s.station_id: s for s in exp.baseline.sim.stations}
+    assert b["cut"].utilization + b["cut"].down_share > b["drill"].utilization + b["drill"].down_share
+    assert exp.baseline.sim.bottleneck_station_id == "drill"
+
+
 def test_repair_waiting_is_compared_only_when_failures_are_modelled(exp):
     assert all(o.delta(REPAIR) is not None for o in exp.outcomes) and exp.baseline.kpis.avg_repair_wait_s > 0
     clean = experiment(project(), [({OP: 1}, {})], reps=2)

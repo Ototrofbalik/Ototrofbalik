@@ -28,19 +28,23 @@ BREAKDOWN_LABELS = {
 def analyze_bottlenecks(result: SimResult) -> dict:
     """Utilization + kuyruk bekleme + max kuyruk üzerinden sıralı darboğaz listesi (hesaplanmış sayılarla).
 
-    Skor = 0.5*(utilization + down_share) + 0.3*(avg_queue_wait / max avg_queue_wait) + 0.2*(max_queue_len / max max_queue_len).
-    Arızada geçen süre de kullanılamayan kapasitedir; arıza modellenmediyse 0'dır. Arızalanan ve boş kapasitesi kalmayan
-    istasyon bekleme puanını tam alır: ortalama yalnız işlenmeye başlayan partileri sayar, bozuk makinenin önünde hâlâ
-    bekleyenleri görmez.
+    Skor = 0.5*(utilization + down_share) + 0.3*(bekleme / en büyük bekleme) + 0.2*(max_queue_len / max max_queue_len).
+    Arızada geçen süre de kullanılamayan kapasitedir. Bekleme avg_queue_wait_s'tir; arıza modellendiyse avg_wait_so_far_s: hattı
+    durduran makinenin önündekiler işlenmeye hiç başlamaz, ilk ortalama onları görmez. Arızasız koşuda puan değişmez.
     """
     sts = result.stations
-    max_wait = max((s.avg_queue_wait_s for s in sts), default=0.0)
+    failures = failures_modelled(result)
+    waits = [s.avg_wait_so_far_s if failures else s.avg_queue_wait_s for s in sts]
+    max_wait = max(waits, default=0.0)
     max_q = max((s.max_queue_len for s in sts), default=0)
     ranking = []
-    for s in sts:
+    for s, wait in zip(sts, waits, strict=True):
         taken = s.utilization + s.down_share
-        wait = 1.0 if s.down_share and taken >= SATURATED_UTIL else s.avg_queue_wait_s / max_wait if max_wait > 0 else 0.0
-        score = W_UTIL * taken + W_WAIT * wait + W_QLEN * (s.max_queue_len / max_q if max_q > 0 else 0.0)
+        score = (
+            W_UTIL * taken
+            + W_WAIT * (wait / max_wait if max_wait > 0 else 0.0)
+            + W_QLEN * (s.max_queue_len / max_q if max_q > 0 else 0.0)
+        )
         ranking.append({
             "station_id": s.station_id, "score": score, "utilization": s.utilization,
             "down_share": s.down_share, "avg_queue_wait_s": s.avg_queue_wait_s, "max_queue_len": s.max_queue_len,
@@ -62,7 +66,7 @@ def analyze_bottlenecks(result: SimResult) -> dict:
         "loadunload_s": k.avg_loadunload_s, "resource_wait_s": k.avg_resource_wait_s,
         "empty_wait_s": k.avg_empty_wait_s, "queue_s": k.avg_queue_s,
     }
-    if failures_modelled(result):
+    if failures:
         breakdown["repair_wait_s"] = k.avg_repair_wait_s
     total = sum(breakdown.values())
     shares = {n: (v / total if total > 0 else 0.0) for n, v in breakdown.items()}

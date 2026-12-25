@@ -365,21 +365,42 @@ def test_bottleneck_counts_the_time_a_machine_is_down(plan):
 def test_downtime_counts_like_work_in_the_bottleneck_score():
     """Bekleme ve kuyruk eşitken: B daha çok çalışır, A çalıştığı ve bozuk durduğu süreyle birlikte daha doludur."""
     r = sim(demo(cut=ANY))
-    base = {"avg_queue_wait_s": 60.0, "max_queue_len": 2}
+    base = {"avg_wait_so_far_s": 60.0, "max_queue_len": 2}
     a = r.stations[0].model_copy(update={**base, "utilization": 0.3, "down_share": 0.4})
     b = r.stations[1].model_copy(update={**base, "utilization": 0.5, "down_share": 0.0})
     [first, second] = analyze_bottlenecks(r.model_copy(update={"stations": [b, a]}))["ranking"]
     assert first["station_id"] == a.station_id and not first["saturated"]
     assert first["score"] - second["score"] == pytest.approx(0.5 * (0.7 - 0.5))
+    # Arızasız koşuda puan eskisi gibi avg_queue_wait_s ile hesaplanır; hâlâ kuyrukta bekleyenler onu değiştirmez.
+    a, b = (s.model_copy(update={"down_share": 0.0, "avg_queue_wait_s": w}) for s, w in ((a, 60.0), (b, 30.0)))
+    clean = sim(demo()).model_copy(update={"stations": [a, b.model_copy(update={"avg_wait_so_far_s": 9000.0})]})
+    [first, second] = analyze_bottlenecks(clean)["ranking"]
+    assert first["station_id"] == a.station_id
+    assert first["score"] - second["score"] == pytest.approx(0.5 * (0.3 - 0.5) + 0.3 * (1 - 0.5))
 
 
-def test_a_breakdown_that_stops_the_line_is_the_bottleneck(plan):
+def test_wait_so_far_includes_parts_still_in_the_queue(plan):
+    """Partiler 0, 1000 ve 2000. saniyede gelir; makine ilk partide bozulur ve süre bitene (2900) kadar düzelmez."""
+    plan[1, 0] = [(40, 10 * HOUR)]
+    r = sim(line([ws("A", 5, 100)], [("A", FK)], duration_s=2900, failures={"A": ANY}), replications=1)
+    a = station(r, "A")
+    assert a.avg_queue_wait_s == 0                                                        # yalnız işlenmeye başlayan ilk parti
+    assert a.avg_wait_so_far_s == pytest.approx((0 + 1900 + 900) / 3)
+    calm = station(sim(line([ws("A", 5, 100)], [("A", FK)], duration_s=2900)), "A")
+    assert calm.avg_wait_so_far_s == calm.avg_queue_wait_s == 0                           # kuyrukta kimse kalmadıysa ikisi aynı
+
+
+@pytest.mark.parametrize("room", [None, 3], ids=["sınırsız kuyruk", "3 kişilik kuyruk"])
+def test_a_breakdown_that_stops_the_line_is_the_bottleneck(plan, room):
     """Drilling 10. partide bozulur ve vardiya boyunca düzelmez. Önünde bekleyenler hiç işlenmediği için ortalama kuyruk
     beklemesine girmez; öteki istasyonların beklemesi daha uzun görünse de darboğaz odur."""
     plan[10, 2] = [(60, 20 * HOUR)]
-    r = sim(demo(drill=ANY))
+    p = demo(drill=ANY)
+    p.layout.station("drill").queue_capacity = room                                       # dar kuyrukta bekleyenler Cutting'de birikir
+    r = sim(p)
     drill, cut = station(r, "drill"), station(r, "cut")
-    assert drill.down_share > 0.8 and drill.avg_queue_wait_s < cut.avg_queue_wait_s and drill.max_queue_len > 3 * cut.max_queue_len
+    assert drill.down_share > 0.8 and drill.avg_queue_wait_s < cut.avg_queue_wait_s
+    assert (drill.max_queue_len > 3 * cut.max_queue_len) if room is None else (cut.max_queue_len > 10 * drill.max_queue_len)
     assert r.bottleneck_station_id == "drill"
     ranking = analyze_bottlenecks(r)["ranking"]
     assert [x["score"] for x in ranking] == sorted((x["score"] for x in ranking), reverse=True)         # tablo puana göre sıralı kalır

@@ -125,7 +125,8 @@ class _Station:
     busy: _Level
     down: _Level                                  # tamirdeki makine sayısı
     failures: int = 0
-    visit_waits: list[float] = field(default_factory=list)
+    visit_waits: list[float] = field(default_factory=list)       # işlenmeye başlayan partilerin beklemesi
+    waiting: dict[str, float] = field(default_factory=dict)      # kuyruktaki parti -> varış anı
     max_q: int = 0
     processed: int = 0
     proc_sum: float = 0.0
@@ -311,7 +312,9 @@ class _Replication:
             if env.now >= self.w0:
                 st.max_q = max(st.max_q, qlen)
             self._log(EventType.QUEUE_ENTERED, ent, station_id=ws.id, queue_len=qlen)
+            st.waiting[ent.id] = arrive
             yield sreq
+            del st.waiting[ent.id]
             wait = env.now - arrive
             ent.queue_s += wait
             opid = yield from self._call_operator(ent, ws)
@@ -508,6 +511,7 @@ class _Replication:
         sts = []
         for s in self.stations.values():
             k = max(s.processed, 1)
+            so_far = s.visit_waits + [self.w1 - t for t in s.waiting.values()]
             sts.append(StationStats(
                 station_id=s.ws.id,
                 utilization=s.busy.area / (s.ws.capacity * window),
@@ -518,6 +522,7 @@ class _Replication:
                 avg_setup_s=s.setup_sum / k if s.processed else 0.0,
                 failures=s.failures,
                 down_share=s.down.area / (s.ws.capacity * window),
+                avg_wait_so_far_s=sum(so_far) / len(so_far) if so_far else 0.0,
             ))
         rss = [
             ResourceStats(vehicle=v, utilization=p.busy.area / (p.cfg.count * window) if p.cfg.count else 0.0,
@@ -582,6 +587,7 @@ def _aggregate_stations(reps: list[list[StationStats]]) -> list[StationStats]:
             avg_setup_s=float(np.mean([c.avg_setup_s for c in col])),
             failures=float(np.mean([c.failures for c in col])),
             down_share=float(np.mean([c.down_share for c in col])),
+            avg_wait_so_far_s=float(np.mean([c.avg_wait_so_far_s for c in col])),
         ))
     return out
 

@@ -106,6 +106,7 @@ class StationStats(Strict):
     avg_setup_s: float
     failures: float = 0.0         # pencerede başlayan arıza sayısı; replikasyonlarda ortalama (yuvarlanmaz)
     down_share: float = 0.0       # 0..1, arızada geçen süre / (capacity*T)
+    avg_wait_so_far_s: float = 0.0   # avg_queue_wait_s'e süre sonunda hâlâ kuyrukta olanların o ana kadarki beklemesi de katılırsa
 
 
 class ResourceStats(Strict):
