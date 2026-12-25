@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from backend.analytics.machine_failures import failures_modelled
 from backend.analytics.number_format import decimals, money
 from backend.schemas import (
     CostConfig,
@@ -315,6 +316,8 @@ def _notes(exp: ScenarioExperiment, project: Project, rows: list[ScenarioCost], 
         out.append("Yeni yerleşimin tek seferlik maliyetine, duruşta yapılamayan üretimin katkı payı da girer (duruş x mevcut verim).")
     if any(n > 0 for n in machines):
         out.append("Ek makinenin enerji ve bakım gideri hesaba katılmaz.")
+    if failures_modelled(exp.baseline.sim):
+        out.append("Tamir ve yedek parça gideri hesaba katılmaz.")
     if any(n < 0 for n in machines):
         out.append("Çıkarılan makinenin satış değeri hesaba katılmaz.")
     moving = [f"{_title(r.vehicle)} {money(c * r.speed_mps * 3600)} {cost.currency}" for r in project.sim_config.resources

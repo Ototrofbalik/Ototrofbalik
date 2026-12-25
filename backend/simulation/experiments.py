@@ -10,7 +10,8 @@ from math import sqrt
 import numpy as np
 from scipy import stats as sp_stats
 
-from backend.analytics.bottleneck import _KPI_META, SATURATED_UTIL
+from backend.analytics.bottleneck import SATURATED_UTIL, kpi_meta
+from backend.analytics.machine_failures import failures_modelled
 from backend.analytics.number_format import signed
 from backend.layout.validation import validate_layout
 from backend.routing.engine import compute_flow_metrics, compute_routes, derive_flow_edges
@@ -136,7 +137,7 @@ def paired_deltas(base: SimResult, scen: SimResult) -> list[PairedDelta]:
     if n < 2 or n != len(scen.replication_kpis):
         raise SimulationError("Eşleştirilmiş karşılaştırma için iki tarafta eşit ve en az 2 replikasyon gerekir.")
     out = []
-    for name, (unit, direction) in _KPI_META.items():
+    for name, (unit, direction) in kpi_meta(base, scen).items():
         b = np.array([float(getattr(k, name)) for k in base.replication_kpis])
         s = np.array([float(getattr(k, name)) for k in scen.replication_kpis])
         bm = float(b.mean())
@@ -240,7 +241,8 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
     for r in base.resources:
         if r.utilization >= SATURATED_UTIL:
             out.append(f"Mevcut durumda {VEHICLE_TR[r.vehicle]} doluluğu %{_tr(r.utilization * 100, 0)}: kısıt bu kaynakta olabilir.")
-    out.extend([_top(ranked), *_leaner(ranked), *_layout_findings(ranked), *_machine_does_not_help(names, base, ranked)])
+    out.extend([*_failure_finding(names, base), _top(ranked), *_leaner(ranked), *_layout_findings(ranked),
+                *_machine_does_not_help(names, base, ranked), *_machine_on_top(names, ranked)])
     flat = [o.scenario.name for o in ranked if not o.delta("throughput_per_hour").significant]
     if flat:
         out.append(f"Verimde anlamlı fark yok: {'; '.join(flat)}.")
@@ -251,6 +253,17 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
     if b0 and b1 and b0 != b1:
         out.append(f"{ranked[0].scenario.name} ile darboğaz {names.get(b0, b0)} istasyonundan {names.get(b1, b1)} istasyonuna geçiyor.")
     return out
+
+
+def _failure_finding(names: dict[str, str], base: SimResult) -> list[str]:
+    """Mevcut durumda en çok arızada kalan istasyon; arıza modellenmediyse boş."""
+    if not failures_modelled(base):
+        return []
+    s = max(base.stations, key=lambda s: s.down_share)
+    if not s.down_share:
+        return ["Girilen arıza aralıkları uzun: mevcut durum koşularında hiç arıza olmadı."]
+    return [f"En çok arızada kalan istasyon {names.get(s.station_id, s.station_id)}: zamanının %{_tr(s.down_share * 100, 1)} kadarında "
+            f"arızalı, tekrar başına ortalama {_tr(s.failures, 1)} arıza."]
 
 
 def headline(exp: ScenarioExperiment) -> list[str]:
@@ -363,6 +376,21 @@ def _machine_does_not_help(names: dict[str, str], base: SimResult, ranked: list[
     return []
 
 
+def _machine_on_top(names: dict[str, str], ranked: list[ScenarioOutcome]) -> list[str]:
+    """Operatör veya araçla birlikte eklenen makinenin kendi katkısı: aynı ekleme makinesiz de denendiyse farkları."""
+    out = []
+    for o in ranked:
+        vehicles, machines = _adds(o.scenario)
+        same = next((x for x in ranked if vehicles and x.scenario.layout == o.scenario.layout and _adds(x.scenario) == (vehicles, {})), None)
+        if same is None or not machines or min(machines.values()) < 0:
+            continue
+        extra = ", ".join(f"{n:+d} makine ({names.get(s, s)})" for s, n in machines.items())
+        d = _pair(same, o)
+        out.append(f"{same.scenario.name} varken {extra} " + (
+            f"verime {signed(d.mean)} adet/saat daha katıyor ({_range(d)})." if d.significant else "verime anlamlı ek katkı sağlamıyor."))
+    return out
+
+
 def _notes(config: ScenarioExperimentConfig, base: SimResult, outcomes: list[ScenarioOutcome]) -> list[str]:
     seed = base.seed
     out = [f"{config.replications} tekrar, seed {seed}–{seed + config.replications - 1}; her senaryo mevcut durumla aynı "
@@ -375,8 +403,10 @@ def _notes(config: ScenarioExperimentConfig, base: SimResult, outcomes: list[Sce
         out.append("Eklenen makine aynı istasyonda paralel çalışır; kapladığı alan yerleşimde kontrol edilmez.")
     out.append("Bu tablo yalnız üretimi gösterir. İşçilik, yatırım, istasyon taşıma ve duruş maliyeti, girilen değerlerle "
                "Maliyet ve kazanç bölümünde hesaplanır.")
+    if failures_modelled(base):
+        out.append("Arızalar eşleştirilir: aynı parti her senaryoda aynı arızayı yaşar, eklenen makine de aynı değerlerle bozulur.")
     out.append(f"Modellenmeyenler: {', '.join(base.not_modelled)}.")
     missing = "Boş dönüş rotası bulunamadı"
-    out.extend(n for n in base.notes if n.startswith(missing))
+    out.extend(n for n in base.notes if n.startswith((missing, "Makine arızaları", "Arıza değeri girilen")))
     out.extend(f"{o.scenario.name}: {n}" for o in outcomes if o.scenario.layout is not None for n in o.sim.notes if n.startswith(missing))
     return out

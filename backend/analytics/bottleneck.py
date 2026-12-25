@@ -135,10 +135,25 @@ def _delta(name: str, unit: str, direction: int, b: float, s: float) -> KpiDelta
     )
 
 
+def kpi_meta(*runs: SimResult) -> dict[str, tuple[str, int]]:
+    """Gösterilecek KPI'lar. Hiçbir koşuda arıza modellenmediyse tamir bekleme satırı yoktur: 0 yazmak "hiç beklemedi" demek olurdu."""
+    shown = any(map(failures_modelled, runs))
+    return {n: m for n, m in _KPI_META.items() if shown or n != "avg_repair_wait_s"}
+
+
 def empty_travel_modelled(r: SimResult) -> bool:
     """Koşuda boş seyir modellendi mi? Eski kayıtlarda config alanı yoktur (varsayılan True okunur); belirleyici
     olan sonucun kendi `not_modelled` listesidir."""
     return r.config.empty_travel and "boş seyir" not in r.not_modelled
+
+
+def scope_mismatch(a: SimResult, b: SimResult) -> str | None:
+    """İki koşunun modeli farklıysa nedeni; aynıysa None. Farklıysa fark iyileşme sayılmaz, tasarruf hesaplanmaz."""
+    if empty_travel_modelled(a) != empty_travel_modelled(b):
+        return "koşulardan yalnız birinde boş seyir modellendi"
+    if a.config.failures != b.config.failures:
+        return "koşuların makine arızası değerleri farklı"
+    return None
 
 
 def empty_travel_share(loaded_m: float, empty_m: float) -> float:
@@ -161,15 +176,16 @@ SINGLE_RUN_NOTE = ("Tek koşu karşılaştırması: farkın büyüklüğü bu ra
 def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: FlowMetrics | None = None,
                     scenario_flow: FlowMetrics | None = None, project: Project | None = None) -> ScenarioComparison:
     """KPI deltaları; tasarruf yalnız project.cost varsa. Model kapsamı farklı koşularda yön (better) belirtilmez."""
-    comparable = empty_travel_modelled(baseline) == empty_travel_modelled(scenario)
+    mismatch = scope_mismatch(baseline, scenario)
+    comparable = mismatch is None
     deltas = [
         _delta(n, u, d if comparable else 0, float(getattr(baseline.kpis, n)), float(getattr(scenario.kpis, n)))
-        for n, (u, d) in _KPI_META.items()
+        for n, (u, d) in kpi_meta(baseline, scenario).items()
         if n in SimKPIs.model_fields
     ]
     notes: list[str] = []
-    if not comparable:
-        notes.append("Koşulardan yalnız birinde boş seyir modellendi: simülasyon farkları model değişikliğini de içerir, "
+    if mismatch:
+        notes.append(f"{mismatch[0].upper()}{mismatch[1:]}: simülasyon farkları model değişikliğini de içerir, "
                      "iyileşme olarak yorumlanamaz. İki tarafı da aynı ayarla yeniden çalıştırın.")
     if baseline_flow is not None and scenario_flow is not None:
         for n, (u, d) in _FLOW_META.items():
@@ -206,6 +222,6 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
             + (" Maliyetler varsayımsaldır." if project.cost.assumed else "")
         )
     return ScenarioComparison(
-        baseline_id=baseline.layout_id, scenario_id=scenario.layout_id, deltas=deltas, same_seed=same_seed, comparable=comparable,
+        baseline_id=baseline.layout_id, scenario_id=scenario.layout_id, deltas=deltas, same_seed=same_seed, comparable=comparable, mismatch=mismatch,
         seed=baseline.config.seed, replications=baseline.config.replications, savings=savings, notes=notes,
     )

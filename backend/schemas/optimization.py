@@ -72,8 +72,9 @@ class ScenarioComparison(Strict):
     scenario_id: str
     deltas: list[KpiDelta]
     same_seed: bool                # ortak rastgele sayı (CRN) kullanıldı mı
-    # False: koşulardan yalnız birinde boş seyir modellenmiş; simülasyon farkları için iyi/kötü ve tasarruf verilmez
+    # False: iki koşunun modeli farklı (nedeni `mismatch`); simülasyon farkları için iyi/kötü ve tasarruf verilmez
     comparable: bool = True
+    mismatch: str | None = None
     seed: int
     replications: int
     savings: dict[str, float] | None = None    # yalnız CostConfig varsa ve comparable ise dolu
