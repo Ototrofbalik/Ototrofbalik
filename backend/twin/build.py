@@ -15,6 +15,7 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass
 
+from backend.analytics.machine_failures import failures_modelled
 from backend.layout.geometry import terminal_point
 from backend.schemas import EventType, Layout, Product, RouteSet, SimResult, VehicleType
 from backend.simulation import engine
@@ -22,9 +23,11 @@ from backend.spaghetti.chart import VEHICLE_COLOR, VEHICLE_LABEL
 
 from .schema import (
     SEG_BLOCKED,
+    SEG_DOWN,
     SEG_LOAD,
     SEG_PROCESS,
     SEG_QUEUE,
+    SEG_RESUME,
     SEG_TRAVEL,
     SEG_UNLOAD,
     SEG_VEH_WAIT,
@@ -315,6 +318,16 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
             segs.append((s.idx, k, t0, max(t, t0), ref, -1))
             s.open = None
 
+    def close_work(s: _Ent, t: float) -> None:
+        """İşlem bölümü biter (iş bitti, makine bozuldu veya süre doldu); varsa operatörün işi de biter."""
+        if s.open is not None and s.open[0] == SEG_PROCESS:
+            segs.append((s.idx, SEG_PROCESS, s.open[1], t, s.open[2], s.work[1] if s.work else -1))
+            s.open = None
+        if s.work is not None:
+            wt0, wv, wi = s.work
+            tasks.setdefault(wv, []).append(_Task(wt0, t, wi, wi, [(VSEG_WORK, wt0, t, wi, s.idx)]))
+            s.work = None
+
     def sidx(sid: str | None) -> int:
         if sid not in st_idx:
             raise ValueError(f"Olay logunda yerleşimde olmayan istasyon: {sid!r}.")
@@ -386,22 +399,18 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
             if e.t >= w0 and e.queue_len is not None and e.queue_len > run_max.get(i, 0):
                 run_max[i] = e.queue_len
                 max_q.setdefault(i, []).append((e.t, float(e.queue_len)))
-        elif ty == ET.PROCESS_STARTED:
+        elif ty in (ET.PROCESS_STARTED, ET.PROCESS_RESUMED):
             i = sidx(e.station_id)
             close(s, e.t)
             s.open = (SEG_PROCESS, e.t, i)
             if e.resource_id is not None:
                 s.work = (e.t, vidx(e.resource_id), i)
-        elif ty == ET.PROCESS_FINISHED:
-            i = sidx(e.station_id)
-            if s.open is not None and s.open[0] == SEG_PROCESS:
-                segs.append((s.idx, SEG_PROCESS, s.open[1], e.t, i, s.work[1] if s.work else -1))
-                s.open = None
-            if s.work is not None:
-                wt0, wv, wi = s.work
-                tasks.setdefault(wv, []).append(_Task(wt0, e.t, wi, wi, [(VSEG_WORK, wt0, e.t, wi, s.idx)]))
-                s.work = None
-            s.open = (SEG_BLOCKED, e.t, i)
+        elif ty in (ET.PROCESS_FINISHED, ET.MACHINE_FAILED):
+            close_work(s, e.t)
+            s.open = (SEG_BLOCKED if ty == ET.PROCESS_FINISHED else SEG_DOWN, e.t, sidx(e.station_id))
+        elif ty == ET.MACHINE_REPAIRED:
+            close(s, e.t)
+            s.open = (SEG_RESUME, e.t, sidx(e.station_id))
         elif ty == ET.TRANSPORT_REQUESTED:
             close(s, e.t)
             s.open = (SEG_VEH_WAIT, e.t, sidx(e.from_id))
@@ -442,12 +451,7 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
             emit_empty(s, None)
         if s.pend is not None:
             emit_transport(s, None)
-        if s.work is not None:
-            wt0, wv, wi = s.work
-            tasks.setdefault(wv, []).append(_Task(wt0, t_end, wi, wi, [(VSEG_WORK, wt0, t_end, wi, s.idx)]))
-            segs.append((s.idx, SEG_PROCESS, wt0, t_end, wi, wv))
-            s.open = None
-            s.work = None
+        close_work(s, t_end)
         close(s, t_end)
 
     segs.sort(key=lambda x: x[2])   # kararlı: t0'a göre
@@ -482,15 +486,21 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
     raw: dict[str, _Pts] = {"wip": _from_deltas(wip_deltas), "completed_units": _from_deltas(comp_deltas)}
     qd: dict[int, _Pts] = {}
     bd: dict[int, _Pts] = {}
+    dd: dict[int, _Pts] = {}
+    failures = failures_modelled(sim)
     for _en, k, a, b, ref, _v in segs:
         if k == SEG_QUEUE:
             qd.setdefault(ref, []).extend([(a, 1.0), (b, -1.0)])
         elif k == SEG_PROCESS:
             bd.setdefault(ref, []).extend([(a, 1.0), (b, -1.0)])
+        elif k == SEG_DOWN:
+            dd.setdefault(ref, []).extend([(a, 1.0), (b, -1.0)])
     for i, w in enumerate(layout.workstations):
         raw[f"queue_{w.id}"] = _from_deltas(qd.get(i, []))
         raw[f"busy_{w.id}"] = _from_deltas(bd.get(i, []))
         raw[f"maxq_{w.id}"] = _step_collapse(max_q.get(i, []))
+        if failures and w.id in cfg.failures:
+            raw[f"down_{w.id}"] = _from_deltas(dd.get(i, []))
     td: dict[str, _Pts] = {}
     for vi, k, a, b, _ref, _en, _j in vrows:
         if k != VSEG_IDLE:
@@ -534,6 +544,9 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
             u = _integral(raw[f"busy_{w.id}"], w0, dur) / (w.capacity * window) if window > 0 else 0.0
             cons[f"util_{w.id}"] = item(u, ss.utilization, f"{w.id} doluluk")
             cons[f"maxq_{w.id}"] = item(_final(raw[f"maxq_{w.id}"]), float(ss.max_queue_len), f"{w.id} maks. kuyruk", True)
+            if f"down_{w.id}" in raw:
+                d = _integral(raw[f"down_{w.id}"], w0, dur) / (w.capacity * window) if window > 0 else 0.0
+                cons[f"down_{w.id}"] = item(d, ss.down_share, f"{w.id} arızada geçen süre payı")
         if empty_travel:
             cons["empty_travel_m"] = item(empty_m, ref_k.empty_travel_distance_m, "Pencere içi boş seyir (m)")
         for rs in sim.resources:
@@ -562,14 +575,15 @@ def build_twin_data(layout: Layout, routes: RouteSet, sim: SimResult, *, scenari
         notes.append(f"{scaled_count} taşımada log süresi mesafe/hız ile uyuşmadı; hareket [başlangıç, varış] aralığına ölçeklendi.")
     if routes.mode != "network":
         notes.append(f"Rota modu '{routes.mode}': yaklaşık rota, koridor dışına çıkabilir.")
-    notes.extend(n for n in sim.notes if "reddedildi" in n or n.startswith("Boş dönüş rotası"))
+    notes.extend(n for n in sim.notes if "reddedildi" in n or n.startswith(("Boş dönüş rotası", "Makine arızaları", "Arıza değeri")))
 
     meta = TwinMeta(
         layout_id=layout.id, scenario_label=scenario_label, duration_s=dur, warmup_s=w0, seed=sim.seed,
         replications=n_rep, replication_shown=0, t_end=_r(t_end), truncated=truncated,
         t_valid_end=_r(t_valid_end) if t_valid_end is not None else None,
         bottleneck_station_id=sim.bottleneck_station_id, not_modelled=list(sim.not_modelled), notes=notes,
-        empty_travel=empty_travel, empty_travel_m=_r(empty_m), teleport_count=teleport, vehicle_colors=vcolors, vehicle_labels=vlabels)
+        empty_travel=empty_travel, empty_travel_m=_r(empty_m), teleport_count=teleport, failures=failures, vehicle_colors=vcolors,
+        vehicle_labels=vlabels)
     ents.t_created = [_r(x) for x in ents.t_created]
     ents.t_done = [_r(x) if x >= 0 else -1.0 for x in t_done]
     return TwinData(

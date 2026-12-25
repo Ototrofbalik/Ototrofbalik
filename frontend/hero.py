@@ -440,7 +440,8 @@ def status_sentence(layout: Layout, sim: SimResult | None) -> str:
     if bid is None:
         return "Simülasyonda belirgin bir darboğaz yok."
     name = next((w.name for w in layout.workstations if w.id == bid), bid)
-    util = next(s.utilization for s in sim.stations if s.station_id == bid)
+    st = next(s for s in sim.stations if s.station_id == bid)
+    down = f", arızada %{st.down_share * 100:.0f}" if st.down_share else ""
     # "N. saatten sonra tam dolu": yalnız olay logu tek replikasyonu ve ısınmasız pencereyi temsil ediyorsa.
     if sim.events and sim.config.replications == 1 and sim.config.warmup_s == 0:
         grid = station_time_utilization(sim, layout, 3600.0)
@@ -452,7 +453,7 @@ def status_sentence(layout: Layout, sim: SimResult | None) -> str:
             if len(row) - start >= 2:
                 when = "baştan sona" if start == 0 else f"{start}. saatten sonra"
                 return f"Darboğaz {name}, {when} tam dolu.{_saturated_pools(sim)}"
-    return f"Darboğaz {name}, kullanım %{util * 100:.0f}.{_saturated_pools(sim)}"
+    return f"Darboğaz {name}, kullanım %{st.utilization * 100:.0f}{down}.{_saturated_pools(sim)}"
 
 
 def _saturated_pools(sim: SimResult) -> str:

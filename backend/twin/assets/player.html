@@ -57,8 +57,9 @@ button.on{background:var(--ash);color:var(--carbon)}
 .row.wrap .n{white-space:normal}
 .row .x{font-variant-numeric:tabular-nums;color:var(--pewter);white-space:nowrap}
 .sub2{font-size:12px;color:var(--pewter);font-variant-numeric:tabular-nums}
-.bar{height:2px;background:var(--cloud);margin:2px 0 8px}
-.bar i{display:block;height:100%;background:var(--blue)}
+.bar{display:flex;height:2px;background:var(--cloud);margin:2px 0 8px}
+.bar i{height:100%;background:var(--blue)}
+.bar i.dn{background:var(--fog)}
 .ok{color:var(--carbon);font-weight:500}.bad{color:var(--alert);font-weight:500}.na{color:var(--pewter)}
 .cons{padding:4px 0}
 .cons small{display:block;color:var(--pewter);font-size:12px}
@@ -144,7 +145,7 @@ var TH = __TWIN_THEME__;   /* backend/theme.py belirteçleri (render.py enjekte 
 var D = JSON.parse(document.getElementById('twin-data').textContent);
 var M = D.meta, SC = D.scene, EN = D.entities, SG = D.segs, VS = D.vsegs, SER = D.series || {};
 var ST = SC.stations, PATHS = SC.paths, VEH = D.vehicles, PRODS = D.products;
-var TEXT_KIND = ['Kuyrukta', 'İşlemde', 'Blokajda (çıkış bekliyor)', 'Araç bekliyor', 'Yükleniyor', 'Taşınıyor', 'Boşaltılıyor'];
+var TEXT_KIND = ['Kuyrukta', 'İşlemde', 'Blokajda (çıkış bekliyor)', 'Araç bekliyor', 'Yükleniyor', 'Taşınıyor', 'Boşaltılıyor', 'Makinede, tamir bekliyor', 'Makinede, tamir bitti, operatör bekliyor'];
 var TEXT_VKIND = ['Boşta', 'İşlemde (operatör istasyonda)', 'Yükleme', 'Yüklü seyir', 'Boşaltma', 'Boş seyir'];
 var TYPE_LABEL = { forklift: 'Forklift', operator: 'Operatör', agv: 'AGV' };
 var CONS_LABEL = { completed_units: 'Tamamlanan adet', avg_wip: 'Ort. WIP', max_queue_len: 'Maks. kuyruk' };
@@ -262,7 +263,7 @@ function compute(t, effDur) {
     if (!(SG.t0[s] <= tq && tq < SG.t1[s])) continue;
     var k = SG.kind[s], r = SG.ref[s];
     if (k === 0) { if (r >= 0 && r < ST.length) cur.q[r].push(s); }
-    else if (k === 1 || k === 2) { if (r >= 0 && r < ST.length) cur.inn[r].push(s); }
+    else if (k === 1 || k === 2 || k >= 7) { if (r >= 0 && r < ST.length) cur.inn[r].push(s); }   /* 7: arızalı, 8: operatör bekliyor */
     else if (k === 3) { if (r >= 0 && r < ST.length) cur.vw[r].push(s); }
     else cur.mov.push(s);
   }
@@ -409,10 +410,18 @@ function setWindow(w) {
 }
 
 /* ---------- çizim ---------- */
-function stationState(q, busy) { /* [tema anahtarı, metin] */
-  if (q >= 5) return ['queue_high', 'kuyruk≥5'];
-  if (q >= 1) return ['queue', 'kuyruk'];
-  return busy > 0 ? ['working', 'işlemde'] : ['idle', 'boş'];
+function stationState(q, inn, cap) { /* [tema anahtarı, metin, arızalı makine sayısı]: renk kuyruğu, metin en önemli durumu söyler */
+  var n = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  inn.forEach(function (s) { n[SG.kind[s]]++; });
+  var key = q >= 5 ? 'queue_high' : q >= 1 ? 'queue' : n[1] ? 'working' : 'idle', txt = { queue_high: 'kuyruk≥5', queue: 'kuyruk', working: 'işlemde', idle: 'boş' }[key];
+  if (n[7]) txt = cap > 1 ? n[7] + '/' + cap + ' arızalı' : 'arızalı';
+  else if (n[8] && !n[1]) txt = 'operatör bekliyor';
+  return [key, txt, n[7]];
+}
+function hatch(c, x, y, w, h) { /* arızalı makine: eğik çizgi */
+  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.beginPath();
+  for (var d = -h; d < w; d += 6) { c.moveTo(x + d, y + h); c.lineTo(x + d + h, y); }
+  c.lineWidth = 1; c.strokeStyle = TH.pewter; c.stroke(); c.restore();
 }
 /* Ürün işareti: tek renk (GRAPHITE), türler biçim/doluluk ile ayrılır; araç ve durum renkleriyle karışmaz. */
 var MARKS = [['o', 'solid'], ['o', 'ring'], ['o', 'core'], ['s', 'solid'], ['s', 'ring'], ['d', 'solid'], ['d', 'ring'], ['o', 'half']];
@@ -430,17 +439,18 @@ function prodMark(c, px, py, r, pi) {
   if (m[1] === 'core') { c.beginPath(); c.arc(px, py, r * 0.36, 0, 6.2832); c.fillStyle = TH.graphite; c.fill(); }
   if (m[1] === 'half') { c.beginPath(); c.arc(px, py, r - lw / 2, 1.5708, 4.7124); c.closePath(); c.fillStyle = TH.graphite; c.fill(); }
 }
-function waitRing(c, px, py, r) { /* çıkış bekleyen (blokaj / araç bekleme): kesik halka */
+function waitRing(c, px, py, r) { /* bekleyen parti (çıkış, araç veya tamirden sonra operatör): kesik halka */
   c.save(); c.setLineDash([2.5, 2]); c.beginPath(); c.arc(px, py, r + 3, 0, 6.2832); c.lineWidth = 1.5; c.strokeStyle = TH.carbon; c.stroke(); c.restore();
 }
 function fitText(c, txt, maxW) { if (c.measureText(txt).width <= maxW) return txt; while (txt.length > 1 && c.measureText(txt + '…').width > maxW) txt = txt.slice(0, -1); return txt + '…'; }
 function drawStation(c, i, S_) {
   var s = ST[i], x = X(s.x), y = Y(s.y + s.h), w = s.w * view.s, h = s.h * view.s;
-  var q = cur.q[i].length, inn = cur.inn[i], proc = 0, k;
-  for (k = 0; k < inn.length; k++) if (SG.kind[inn[k]] === 1) proc++;
-  var st = stationState(q, proc);
+  var q = cur.q[i].length, inn = cur.inn[i], k;
+  var st = stationState(q, inn, s.capacity || 1);
   S_.state = st[1];
   c.fillStyle = TH.station[st[0]]; c.fillRect(x, y, w, h);
+  var allDown = st[2] >= (s.capacity || 1);   /* bütün makineler bozuksa kutunun tamamı, değilse yalnız o yuva taranır */
+  if (allDown) hatch(c, x, y, w, h);
   c.lineWidth = 1; c.strokeStyle = TH.fog; c.strokeRect(x, y, w, h);
   if (i === bnIdx) { c.lineWidth = 1.5; c.strokeStyle = TH.alert; c.strokeRect(x - 3, y - 3, w + 6, h + 6); }
   /* işlemdeki ürünler: kapasite yuvaları */
@@ -449,14 +459,15 @@ function drawStation(c, i, S_) {
   for (k = 0; k < n; k++) {
     var px = x + (k % cols + 0.5) * (w / cols), py = y + (Math.floor(k / cols) + 0.5) * (area / rows) + 2;
     if (k < inn.length) {
-      var sg = inn[k], e = SG.ent[sg], blk = SG.kind[sg] === 2;
+      var sg = inn[k], e = SG.ent[sg], blk = SG.kind[sg] === 2 || SG.kind[sg] === 8;
+      if (SG.kind[sg] === 7 && !allDown) hatch(c, x + (k % cols) * (w / cols), y + Math.floor(k / cols) * (h / rows), w / cols, h / rows);
       var pr = EN.product[e];
       prodMark(c, px, py, r, pr); if (blk) waitRing(c, px, py, r);
       hits.push({ type: 'ent', seg: sg, x: px, y: py, r: r + 3 });
       if (EN.batch[e] > 1 && r > 4) { c.fillStyle = MARKS[pr % MARKS.length][1] === 'solid' ? TH.white : TH.carbon; c.font = font(Math.round(r * 1.1), 500); c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('×' + EN.batch[e], px, py + 0.5); }
     } else { c.beginPath(); c.arc(px, py, r, 0, 6.2832); c.strokeStyle = TH.silver; c.lineWidth = 1; c.stroke(); }
   }
-  /* ad etiketi (kutunun altında) + darboğaz rozeti (adın altında) */
+  /* ad etiketi (kutunun altında) + darboğaz ve arıza rozetleri (adın altında) */
   var L = stLabels[i], lh = L.size + 2, ly = y + h + (i === bnIdx ? 5 : 2), mid = x + w / 2;
   c.font = labelFont(L.size); c.textAlign = 'center'; c.textBaseline = 'middle';
   L.lines.forEach(function (txt) {
@@ -464,11 +475,13 @@ function drawStation(c, i, S_) {
     c.fillStyle = TH.white; c.fillRect(mid - lw / 2, ly, lw, lh);
     c.fillStyle = TH.carbon; c.fillText(txt, mid, ly + lh / 2 + 0.5); ly += lh;
   });
-  if (i === bnIdx) {
+  function tag(txt, color) {
     var fs = Math.max(10, L.size - 1); c.font = font(fs, 500);
-    var bw = c.measureText('Darboğaz').width + 6;
-    c.fillStyle = TH.white; c.fillRect(mid - bw / 2, ly, bw, fs + 3); c.fillStyle = TH.alert; c.fillText('Darboğaz', mid, ly + (fs + 3) / 2 + 0.5);
+    var bw = c.measureText(txt).width + 6;
+    c.fillStyle = TH.white; c.fillRect(mid - bw / 2, ly, bw, fs + 3); c.fillStyle = color; c.fillText(txt, mid, ly + (fs + 3) / 2 + 0.5); ly += fs + 3;
   }
+  if (i === bnIdx) tag('Darboğaz', TH.alert);
+  if (st[2]) tag(st[1], TH.carbon);
   /* kuyruk noktaları: üst kenarda ızgara */
   var qr = clamp(view.s * 0.3, 4.5, 7), d = qr * 2 + 2, qc = Math.max(1, Math.floor(w / d)), cap = qc * 2, shown = Math.min(q, cap);
   var lift = i === bnIdx ? 6 : 3;
@@ -646,12 +659,12 @@ function drawWip() {
 
 /* ---------- yan panel ---------- */
 var stRows = [], vehRows = {};
-function consLabel(k) { /* iç anahtarlar (util_<id>, maxq_<id>, busy_s_<tip>) -> Türkçe + istasyon adı */
+function consLabel(k) { /* iç anahtarlar (util_<id>, maxq_<id>, down_<id>, busy_s_<tip>) -> Türkçe + istasyon adı */
   if (Object.prototype.hasOwnProperty.call(CONS_LABEL, k)) return CONS_LABEL[k];
-  var m = /^(util|maxq)_(.*)$/.exec(k);
+  var m = /^(util|maxq|down)_(.*)$/.exec(k);
   if (m) {
     var st = null; ST.forEach(function (s) { if (s.id === m[2]) st = s.name; });
-    return (st || m[2]) + (m[1] === 'util' ? ' doluluk' : ' maks. kuyruk');
+    return (st || m[2]) + { util: ' doluluk', maxq: ' maks. kuyruk', down: ' arızada geçen süre payı' }[m[1]];
   }
   m = /^busy_s_(.*)$/.exec(k);
   if (m) return (TYPE_LABEL[m[1]] || m[1]) + ' meşgul süresi (s)';
@@ -683,9 +696,9 @@ function buildConsistency() {
 function buildPanel() {
   var host = $('st-rows'), i;
   ST.forEach(function (s) {
-    var row = el('div', 'row'), n = el('span', 'n', s.name), x = el('span', 'x', ''), val = el('div', 'sub2'), bar = el('div', 'bar'), fill = el('i');
-    bar.appendChild(fill); row.appendChild(n); row.appendChild(x); host.appendChild(row); host.appendChild(val); host.appendChild(bar);
-    stRows.push({ state: x, x: val, fill: fill, s: s });
+    var row = el('div', 'row'), n = el('span', 'n', s.name), x = el('span', 'x', ''), val = el('div', 'sub2'), bar = el('div', 'bar'), fill = el('i'), dn = el('i', 'dn');
+    bar.appendChild(fill); bar.appendChild(dn); row.appendChild(n); row.appendChild(x); host.appendChild(row); host.appendChild(val); host.appendChild(bar);
+    stRows.push({ state: x, x: val, fill: fill, dn: dn, s: s });
   });
   var vh = $('veh-rows'), types = Object.keys(typeCount);
   types.forEach(function (ty) {
@@ -712,18 +725,22 @@ function buildPanel() {
   if (!wl.length) wr.appendChild(el('div', 'na', 'Uyarı yok'));
   wl.forEach(function (w) { wr.appendChild(el('div', '', '• ' + w)); });
 }
+function downShare(id, cap, tt) { /* baştan bu ana kadar arızada geçen pay; arıza değeri yoksa null */
+  return S['down_' + id] ? (tt > 0 ? sint('down_' + id, tt) / (cap * tt) : 0) : null;
+}
 function updatePanel() {
   var tt = Math.min(t, tMax), tq = t >= tMax ? tMax - 1e-6 : tt;   /* anlık değerler sahneyle aynı anı okur */
   $('k-comp').textContent = fmtN(sval('completed_units', tt));
   $('k-wip').textContent = fmtN(sval('wip', tt));
   var q = 0, mq = 0;
-  stRows.forEach(function (r) {
+  stRows.forEach(function (r, i) {
     var id = r.s.id, cap = r.s.capacity || 1, busy = sval('busy_' + id, tq), qq = sval('queue_' + id, tq);
     q += qq; mq = Math.max(mq, sval('maxq_' + id, tt));
     var cum = tt > 0 ? sint('busy_' + id, tt) / (cap * tt) : 0;
-    r.state.textContent = stationState(qq, busy)[1];
-    r.x.textContent = 'anlık ' + fmtN(busy) + '/' + cap + ' · kuyruk ' + fmtN(qq) + ' · kümülatif %' + fmtN(cum * 100, 0);
-    r.fill.style.width = clamp(cum * 100, 0, 100) + '%';
+    var down = downShare(id, cap, tt);
+    r.state.textContent = lastCur[i].state;
+    r.x.textContent = 'anlık ' + fmtN(busy) + '/' + cap + ' · kuyruk ' + fmtN(qq) + ' · kümülatif %' + fmtN(cum * 100, 0) + (down == null ? '' : ' · arızada %' + fmtN(down * 100, 0));
+    r.fill.style.width = clamp(cum * 100, 0, 100) + '%'; r.dn.style.width = clamp((down || 0) * 100, 0, 100) + '%';
   });
   $('k-q').textContent = fmtN(q); $('maxq-v').textContent = fmtN(mq);
   Object.keys(vehRows).forEach(function (ty) { vehRows[ty].textContent = fmtN(sval('busy_' + ty, tq)) + ' / ' + typeCount[ty]; });
@@ -756,6 +773,8 @@ function updateDetail() {
     line('İstasyon', s.name + ' (' + s.id + ')'); line('Kapasite', fmtN(s.capacity) + (s.requires_operator ? ' · operatör gerekir' : ''));
     line('Kuyruk (ekran)', fmtN(cur.q[i].length)); line('İşlemde/blokajda', fmtN(cur.inn[i].length));
     line('Maks. kuyruk (sim tanımı)', fmtN(sval('maxq_' + s.id, t)));
+    var down = downShare(s.id, s.capacity || 1, Math.min(t, tMax));
+    if (down != null) line('Şu ana kadar arızada', '%' + fmtN(down * 100, 1));
     if (i === bnIdx) line('Not', 'Darboğaz istasyonu');
   }
 }
@@ -783,10 +802,10 @@ function setup() {
   notes.forEach(function (n, i) { if (ti < 0 && M.teleport_count && /ışınlanma/.test(n)) ti = i; });
   if (ti >= 0) notes.splice(ti, 1);   /* sayı ilk satırda 'boş araç seyri' yanında gösterilir */
   var tele = M.teleport_count ? fmtN(M.teleport_count) + ' görev farklı noktadan başladı: ışınlanma' : '';
-  var nm = ['arıza', 'trafik/çakışma', 'vardiya'];
+  var nm = M.failures ? ['trafik/çakışma', 'vardiya'] : ['arıza', 'trafik/çakışma', 'vardiya'];
   if (!M.empty_travel) nm.unshift('boş araç seyri' + (tele ? ' (' + tele + ')' : ''));
   else if (tele) nm.unshift('dönüş rotası bulunamayan hareket (' + tele + ')');
-  (M.not_modelled || []).forEach(function (x) { if (!/boş araç|boş seyir|arıza|trafik|vardiya/i.test(x) && nm.indexOf(x) < 0) nm.push(x); });
+  (M.not_modelled || []).forEach(function (x) { if (!/boş araç|boş seyir|^arıza$|trafik|vardiya/i.test(x) && nm.indexOf(x) < 0) nm.push(x); });
   var b1 = el('div'); b1.appendChild(el('b', '', 'Modellenmeyen: ')); b1.appendChild(document.createTextNode(nm.join(', ')));
   band.appendChild(b1);
   if (notes.length) { var ul = el('ul'); notes.forEach(function (n) { ul.appendChild(el('li', '', n)); }); band.appendChild(ul); }
@@ -800,6 +819,10 @@ function setup() {
   function item(mark, text) { var it = el('span', 'it'); if (mark) it.appendChild(mark); it.appendChild(document.createTextNode(text)); lg.appendChild(it); }
   function swatch(cls, fill, edge) { var sw = el('span', cls); if (fill) sw.style.background = fill; if (edge) sw.style.borderColor = edge; return sw; }
   [['idle', 'İstasyon boş'], ['working', 'işlemde'], ['queue', 'kuyruk ≥1'], ['queue_high', 'kuyruk ≥5']].forEach(function (x) { item(swatch('sw', TH.station[x[0]]), x[1]); });
+  if (M.failures) {
+    var hm = el('canvas', 'mk'); hm.width = 28; hm.height = 28; var hg = hm.getContext('2d'); hg.scale(2, 2);
+    hatch(hg, 1, 1, 12, 12); hg.lineWidth = 1; hg.strokeStyle = TH.silver; hg.strokeRect(1.5, 1.5, 11, 11); item(hm, 'arızalı');
+  }
   if (bnIdx >= 0) item(swatch('sw bn'), 'darboğaz');
   PRODS.forEach(function (p, i) {
     var m = el('canvas', 'mk'); m.width = 28; m.height = 28; var g = m.getContext('2d'); g.scale(2, 2); prodMark(g, 7, 7, 5, i); item(m, p.name);
@@ -818,7 +841,7 @@ function setup() {
   }
   item(moveMark(false), 'Yüklü seyir');
   if (M.empty_travel) item(moveMark(true), 'Boş seyir');
-  item(null, 'Boşta araç: içi boş, düz kenar · kesik halka: çıkışı veya aracı bekliyor');
+  item(null, 'Boşta araç: içi boş, düz kenar · kesik halka: ' + (M.failures ? 'çıkışı, aracı veya operatörü bekliyor' : 'çıkışı veya aracı bekliyor'));
   buildPanel();
   $('play').addEventListener('click', function () { setPlaying(!playing); });
   $('scrub').addEventListener('input', function (e) { seek(+e.target.value); });

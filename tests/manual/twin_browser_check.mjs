@@ -68,6 +68,7 @@ out.cons = await page.evaluate(() => {
            text: document.getElementById('cons').textContent, alert: document.getElementById('cons-alert').innerText };
 });
 out.band = await page.evaluate(() => document.getElementById('band').textContent);
+out.legend = await page.evaluate(() => document.getElementById('legend').textContent);
 const inView = () => page.evaluate(() => {
   const r = document.getElementById('cons').getBoundingClientRect();
   return r.height > 0 && r.top >= 0 && r.top < window.innerHeight;

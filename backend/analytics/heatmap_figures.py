@@ -16,7 +16,8 @@ from backend.spaghetti.chart import TITLE_SIZE, rgba, style_figure
 
 _MIN_CONTRAST = 4.5     # WCAG AA, küçük yazı
 _WARN = theme.ALERT
-_METRIC_LABEL = {"utilization": "Kullanım oranı", "avg_queue": "Ortalama kuyruk", "max_queue": "En büyük kuyruk"}
+_METRIC_LABEL = {"utilization": "Kullanım oranı", "down": "Arızada geçen süre", "avg_queue": "Ortalama kuyruk",
+                 "max_queue": "En büyük kuyruk"}
 _FT_LABEL = {
     "moves": ("hareket/sa", "Hareket sıklığı (hareket/sa)"),
     "metres": ("m/sa", "Taşıma yükü (m/sa)"),
@@ -137,14 +138,14 @@ def _warning(*lines: str) -> str:
     return "".join(f"<br><span style='font-size:12px;color:{_WARN}'>{ln}</span>" for ln in lines)
 
 
-def _is_util(grid: TimeGrid) -> bool:
-    return grid.metric == "utilization"
+def _is_share(grid: TimeGrid) -> bool:
+    return grid.metric in ("utilization", "down")
 
 
 def _fmt_cell(grid: TimeGrid, v: float | None) -> str:
     if v is None:
         return ""
-    if _is_util(grid):
+    if _is_share(grid):
         return f"%{round(v * 100)}"
     if grid.metric == "max_queue":
         return f"{round(v)}"
@@ -154,7 +155,7 @@ def _fmt_cell(grid: TimeGrid, v: float | None) -> str:
 def _fmt_hover(grid: TimeGrid, v: float | None) -> str:
     if v is None:
         return "veri yok"
-    if _is_util(grid):
+    if _is_share(grid):
         return f"%{v * 100:.1f}"            # yüzde yazılır; "oran (0–1)" birimi burada yanıltıcı olur
     if grid.metric == "max_queue":
         return f"{round(v)} {grid.unit}"
@@ -162,7 +163,7 @@ def _fmt_hover(grid: TimeGrid, v: float | None) -> str:
 
 
 def _cbar(metric: str, grid: TimeGrid) -> str:
-    return metric if _is_util(grid) else f"{metric} ({grid.unit})"
+    return metric if _is_share(grid) else f"{metric} ({grid.unit})"
 
 
 def _vmax(grids: list[TimeGrid]) -> float:
@@ -183,7 +184,7 @@ def _grid_trace(grid: TimeGrid, rows: list[tuple[str, str]], zmin: float, zmax: 
     labels = _bin_labels(grid.bin_edges_s)
     n_bins = len(labels)
     by_id = {sid: i for i, sid in enumerate(grid.station_ids)}
-    scale = _UTIL_SCALE if _is_util(grid) else _QUEUE_SCALE
+    scale = _UTIL_SCALE if grid.metric == "utilization" else _QUEUE_SCALE
     z, text, custom = [], [], []
     for sid, name in rows:
         i = by_id.get(sid)
@@ -205,7 +206,7 @@ def _grid_trace(grid: TimeGrid, rows: list[tuple[str, str]], zmin: float, zmax: 
                       f"{metric}: %{{customdata[2]}}<extra></extra>",
         showscale=showscale,
         colorbar={"title": {"text": cbar_title, "side": "right"}, "thickness": 14, "len": 0.9, "outlinewidth": 0,
-                  **({"tickformat": ".0%"} if _is_util(grid) else {})},
+                  **({"tickformat": ".0%"} if _is_share(grid) else {})},
     )
 
 
@@ -296,7 +297,7 @@ def time_grid_figure(grid: TimeGrid, title: str = "", zmax: float | None = None)
     if not grid.station_ids or n_bins < 1:
         return _empty_figure(base_title, "Gösterilecek veri yok (istasyon veya zaman dilimi bulunamadı).")
     rows = list(zip(grid.station_ids, grid.station_names, strict=True))
-    if _is_util(grid):
+    if _is_share(grid):
         zmin, zhi = 0.0, 1.0 if zmax is None else zmax
     else:
         zmin, zhi = 0.0, zmax if zmax is not None else _vmax([grid])
@@ -332,7 +333,7 @@ def time_grid_compare_figure(before: TimeGrid, after: TimeGrid, labels: tuple[st
                 rows.append((sid, name))
     if not rows or min(len(before.bin_edges_s), len(after.bin_edges_s)) < 2:
         return _empty_figure(title, "Karşılaştırılacak veri yok.")
-    if _is_util(before) and _is_util(after):
+    if _is_share(before) and _is_share(after):
         zmin, zmax = 0.0, 1.0
     else:
         zmin, zmax = 0.0, _vmax([before, after])

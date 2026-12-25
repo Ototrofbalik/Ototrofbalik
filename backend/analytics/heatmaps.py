@@ -4,10 +4,12 @@ Uygulayan: A ajanı (hesap). Figürler: backend/analytics/heatmap_figures.py (B 
 """
 from __future__ import annotations
 
+from collections.abc import Collection
 from math import ceil
 
 from pydantic import Field
 
+from backend.analytics.machine_failures import failures_modelled
 from backend.schemas import FlowMetrics, Layout, SimResult
 from backend.schemas.common import Strict
 from backend.schemas.simulation import EventType
@@ -15,7 +17,7 @@ from backend.schemas.simulation import EventType
 
 class TimeGrid(Strict):
     """İstasyon × zaman dilimi matrisi. values[i][j] = station_ids[i], [bin_edges_s[j], bin_edges_s[j+1])."""
-    metric: str                         # "utilization" | "avg_queue" | "max_queue"
+    metric: str                         # "utilization" | "down" | "avg_queue" | "max_queue"
     unit: str                           # "oran (0–1)" | "adet"
     layout_id: str
     station_ids: list[str]
@@ -68,16 +70,16 @@ def _add_overlap(acc: list[float], edges: list[float], a: float, b: float) -> No
         k += 1
 
 
-def _intervals(sim: SimResult, start: EventType, end: EventType,
+def _intervals(sim: SimResult, start: tuple[EventType, ...], end: tuple[EventType, ...],
                t_end: float) -> dict[str, list[tuple[float, float]]]:
     """İstasyon başına (varlık, istasyon) start->end aralıkları; log sırası korunur; bitmeyen aralık t_end'de kapanır."""
     open_: dict[tuple[str, str], float] = {}
     out: dict[str, list[tuple[float, float]]] = {}
     for e in sim.events:
-        if e.station_id is None or e.type not in (start, end):
+        if e.station_id is None or e.type not in start + end:
             continue
         key = (e.entity_id, e.station_id)
-        if e.type == start:
+        if e.type in start:
             open_[key] = e.t
         elif key in open_:
             out.setdefault(e.station_id, []).append((open_.pop(key), e.t))
@@ -110,30 +112,45 @@ def _common_notes(sim: SimResult) -> list[str]:
     return notes
 
 
-def station_time_utilization(sim: SimResult, layout: Layout, bin_s: float = 3600.0) -> TimeGrid:
-    """Dilim içindeki işlem meşguliyeti / (kapasite × dilim uzunluğu). Tam ufukta ağırlıklı ortalama
-    StationStats.utilization ile eşleşmeli (motorun tanımıyla aynı: setup dahil mi, warmup nasıl — motoru oku)."""
+def _share_grid(sim: SimResult, layout: Layout, bin_s: float, metric: str, start: tuple[EventType, ...],
+                end: tuple[EventType, ...], definition: str, only: Collection[str] | None = None) -> TimeGrid:
+    """start->end aralıklarının dilim içindeki süresi / (kapasite × dilim uzunluğu). `only`: gösterilecek istasyonlar."""
+    stations = [w for w in layout.workstations if only is None or w.id in only]
     horizon, t_end, trunc, extra = _horizon(sim)
     edges = _edges(horizon, bin_s)
-    ivs = _intervals(sim, EventType.PROCESS_STARTED, EventType.PROCESS_FINISHED, t_end)
+    ivs = _intervals(sim, start, end, t_end)
     values = []
-    for ws in layout.workstations:
+    for ws in stations:
         acc = [0.0] * (len(edges) - 1)
         for a, b in ivs.get(ws.id, []):
             _add_overlap(acc, edges, max(a, 0.0), min(b, horizon))
         values.append([min(1.0, v / (ws.capacity * (edges[k + 1] - edges[k]))) for k, v in enumerate(acc)])
-    notes = [
-        "Doluluk = dilimdeki işlem meşguliyeti / (kapasite × dilim uzunluğu); meşguliyet, işlemin başlangıcından "
-        "bitişine kadar geçen süredir (hazırlık dahil, simülasyonla aynı). Ufukta yarım kalan işlem süre sonunda "
-        "kesilir.",
-        "Son dilim kısa olabilir; her dilim kendi gerçek uzunluğuna göre normalize edilir.",
-        *_common_notes(sim), *extra,
-    ]
-    return TimeGrid(metric="utilization", unit="oran (0–1)", layout_id=layout.id,
-                    station_ids=[w.id for w in layout.workstations],
-                    station_names=[w.name for w in layout.workstations],
+    notes = [definition, "Son dilim kısa olabilir; her dilim kendi gerçek uzunluğuna göre normalize edilir.",
+             *_common_notes(sim), *extra]
+    return TimeGrid(metric=metric, unit="oran (0–1)", layout_id=layout.id,
+                    station_ids=[w.id for w in stations], station_names=[w.name for w in stations],
                     bin_edges_s=edges, values=values, warmup_s=float(sim.config.warmup_s),
                     replication_shown=0, truncated=trunc, notes=notes)
+
+
+def station_time_utilization(sim: SimResult, layout: Layout, bin_s: float = 3600.0) -> TimeGrid:
+    """Dilim içindeki işlem meşguliyeti / (kapasite × dilim uzunluğu). Tam ufukta ağırlıklı ortalama
+    StationStats.utilization ile eşleşir (motorun tanımıyla aynı: hazırlık dahil, arızada geçen süre hariç)."""
+    down = ", arızada geçen süre hariç" if failures_modelled(sim) else ""
+    return _share_grid(sim, layout, bin_s, "utilization", (EventType.PROCESS_STARTED, EventType.PROCESS_RESUMED),
+                       (EventType.PROCESS_FINISHED, EventType.MACHINE_FAILED),
+                       "Doluluk = dilimdeki işlem meşguliyeti / (kapasite × dilim uzunluğu); meşguliyet, işlemin başlangıcından "
+                       f"bitişine kadar geçen süredir (hazırlık dahil{down}, simülasyonla aynı). Ufukta yarım kalan işlem süre "
+                       "sonunda kesilir.")
+
+
+def station_time_down(sim: SimResult, layout: Layout, bin_s: float = 3600.0) -> TimeGrid:
+    """Dilimde makinelerin arızada geçen süre payı, yalnız arıza değeri girilen istasyonlar. Tam ufukta ağırlıklı ortalama
+    StationStats.down_share ile eşleşir."""
+    return _share_grid(sim, layout, bin_s, "down", (EventType.MACHINE_FAILED,), (EventType.MACHINE_REPAIRED,),
+                       "Arıza payı = dilimde makinelerin arızada geçirdiği süre / (kapasite × dilim uzunluğu). Tamir bittikten sonra "
+                       "operatör beklenen süre arızaya girmez. Süre sonunda bitmemiş tamir orada kesilir. Yalnız arıza değeri "
+                       "girilen istasyonlar gösterilir.", only=sim.config.failures)
 
 
 def station_time_queue(sim: SimResult, layout: Layout, bin_s: float = 3600.0, stat: str = "avg") -> TimeGrid:
@@ -144,7 +161,7 @@ def station_time_queue(sim: SimResult, layout: Layout, bin_s: float = 3600.0, st
     horizon, t_end, trunc, extra = _horizon(sim)
     edges = _edges(horizon, bin_s)
     nb = len(edges) - 1
-    ivs = _intervals(sim, EventType.QUEUE_ENTERED, EventType.PROCESS_STARTED, t_end)
+    ivs = _intervals(sim, (EventType.QUEUE_ENTERED,), (EventType.PROCESS_STARTED,), t_end)
     values = []
     for ws in layout.workstations:
         spans = [(max(a, 0.0), min(b, horizon)) for a, b in ivs.get(ws.id, []) if min(b, horizon) > max(a, 0.0)]

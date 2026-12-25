@@ -6,10 +6,11 @@ from pydantic import Field
 
 from backend.schemas.common import Strict
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Varlık segment türleri (Segs.kind)
-SEG_QUEUE, SEG_PROCESS, SEG_BLOCKED, SEG_VEH_WAIT, SEG_LOAD, SEG_TRAVEL, SEG_UNLOAD = range(7)
+# DOWN: makine arızalı, parti içinde bekliyor; RESUME: tamir bitti, işlem için operatör bekleniyor
+SEG_QUEUE, SEG_PROCESS, SEG_BLOCKED, SEG_VEH_WAIT, SEG_LOAD, SEG_TRAVEL, SEG_UNLOAD, SEG_DOWN, SEG_RESUME = range(9)
 # Araç segment türleri (VSegs.kind)
 VSEG_IDLE, VSEG_WORK, VSEG_LOAD, VSEG_TRAVEL, VSEG_UNLOAD, VSEG_EMPTY = range(6)   # EMPTY: yüksüz/boş gidiş
 
@@ -31,6 +32,7 @@ class TwinMeta(Strict):
     empty_travel: bool = False        # koşuda boş seyir modellendi mi (SimConfig.empty_travel ve logda karşılığı var)
     empty_travel_m: float = 0.0       # gösterilen replikasyonda, istatistik penceresi (ısınma sonrası) içindeki boş seyir (m)
     teleport_count: int = 0           # farklı noktadan başlayıp boş seyir segmenti OLMAYAN görev sayısı
+    failures: bool = False            # koşuda makine arızası modellendi mi
     vehicle_colors: dict[str, str] = Field(default_factory=dict)
     vehicle_labels: dict[str, str] = Field(default_factory=dict)
 
@@ -103,7 +105,7 @@ class Entities(Strict):
 
 
 class Segs(Strict):
-    """Varlık durum aralıkları (t0'a göre sıralı, kararlı). ref: kind 0/1/2/3/4/6'da station indeksi, kind 5'te paths indeksi."""
+    """Varlık durum aralıkları (t0'a göre sıralı, kararlı). ref: kind 5'te paths indeksi, diğerlerinde station indeksi."""
     ent: list[int] = Field(default_factory=list)
     kind: list[int] = Field(default_factory=list)
     t0: list[float] = Field(default_factory=list)

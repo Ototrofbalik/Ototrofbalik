@@ -293,7 +293,8 @@ def test_optimization_page_says_single_run_and_warns_on_scope(app):
     _click(app, label="Simülasyonu çalıştır")
     _page(app, "Optimization")
     # alt paneldeki karşılaştırma notu değil, sayfanın kendi uyarısı; tek koşu açıklamasının yerini alır
-    assert any(w.value.startswith("Son optimizasyon ile son simülasyondan yalnız birinde") for w in app.warning)
+    assert any(w.value.startswith("Son optimizasyon ile son simülasyon karşılaştırılamaz: koşulardan yalnız birinde boş seyir")
+               for w in app.warning)
     assert "Verim değerleri tek koşudan gelir" not in _text(app)
 
 

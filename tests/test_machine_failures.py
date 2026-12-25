@@ -14,7 +14,15 @@ from scipy import stats as sp_stats
 from backend.analytics.bottleneck import analyze_bottlenecks
 from backend.demo.demo_factory import build_demo_project
 from backend.routing.engine import compute_routes, derive_flow_edges
-from backend.schemas import EventType, MachineFailure, Product, ResourceConfig, RouteStep, SimResult, VehicleType
+from backend.schemas import (
+    EventType,
+    MachineFailure,
+    Product,
+    ResourceConfig,
+    RouteStep,
+    SimResult,
+    VehicleType,
+)
 from backend.simulation import engine
 from backend.simulation.engine import run_simulation
 from tests.test_empty_travel import line, sim, ws
@@ -145,7 +153,7 @@ def test_long_run_matches_theory():
     assert a.utilization == pytest.approx(0.8, rel=0.02) and a.down_share == pytest.approx(0.2, rel=0.07)
     assert a.utilization + a.down_share == pytest.approx(1.0, abs=1e-3)
     assert a.failures == pytest.approx(15_000 * 0.8 / 4, rel=0.06)
-    worked, since, gaps, repairs = 0.0, None, [], []
+    worked, since, failed, gaps, repairs = 0.0, 0.0, 0.0, [], []
     for e in r.events:
         if e.type in (ET.PROCESS_STARTED, ET.PROCESS_RESUMED):
             since = e.t

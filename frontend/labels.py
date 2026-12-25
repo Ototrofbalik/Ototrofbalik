@@ -6,10 +6,13 @@ from typing import Any
 from backend.analytics.bottleneck import (
     _FLOW_META,
     _KPI_META,  # birimlerin tek kaynağı
+    down_text,
     empty_travel_modelled,
     empty_travel_share,
+    kpi_meta,
 )
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.machine_failures import station_down
 from backend.optimization.engine import ALGO_LABEL
 from backend.schemas import (
     EventRecord,
@@ -32,12 +35,13 @@ EVENT = {
     "process_finished": "İşlem bitti", "transport_requested": "Taşıma istendi",
     "empty_travel_started": "Boş gidiş başladı", "empty_travel_completed": "Boş gidiş bitti",
     "transport_started": "Taşıma başladı", "transport_completed": "Taşıma bitti",
+    "machine_failed": "Makine bozuldu", "machine_repaired": "Tamir bitti", "process_resumed": "İşleme devam edildi",
     "entity_completed": "Parti tamamlandı",
 }
 TIME_SHARE = {
     "processing_s": "işlem", "setup_s": "hazırlık", "transport_s": "taşıma", "loadunload_s": "yükleme/boşaltma",
     "resource_wait_s": "kaynak bekleme", "empty_wait_s": "aracın boş gelişini bekleme",
-    "queue_s": "kuyruk",
+    "queue_s": "kuyruk", "repair_wait_s": "tamir bekleme",
 }
 TOOL_STATUS = {"ok": "başarılı", "error": "hata", "needs_approval": "onay bekliyor", "rejected": "reddedildi"}
 
@@ -73,7 +77,8 @@ def _unit(name: str) -> str:
 
 
 def kpi_rows(sim: SimResult) -> list[dict[str, Any]]:
-    return [{"KPI": kpi_label(n), "Değer": _num(v), "Birim": _unit(n)} for n, v in sim.kpis.model_dump().items()]
+    shown = kpi_meta(sim)
+    return [{"KPI": kpi_label(n), "Değer": _num(v), "Birim": _unit(n)} for n, v in sim.kpis.model_dump().items() if n in shown]
 
 
 def comparison_rows(cmp: ScenarioComparison) -> list[dict[str, Any]]:
@@ -84,8 +89,14 @@ def comparison_rows(cmp: ScenarioComparison) -> list[dict[str, Any]]:
 
 
 def station_rows(sim: SimResult, layout: Layout) -> list[dict[str, Any]]:
-    names = station_names(layout)
+    names, down = station_names(layout), station_down(sim)            # modellenmediyse sütun yok; "Modellenmeyenler" söyler
+
+    def breakdowns(sid: str) -> dict[str, float | None]:
+        share, n = down.get(sid, (None, None))
+        return {"Arızada (%)": None if share is None else round(share * 100, 1), "Arıza sayısı": None if n is None else round(n, 1)}
+
     return [{"İstasyon": names.get(s.station_id, s.station_id), "Doluluk (%)": round(s.utilization * 100, 1),
+             **(breakdowns(s.station_id) if down else {}),
              "Ort. kuyruk bekleme (s)": round(s.avg_queue_wait_s, 1), "Maks. kuyruk": s.max_queue_len,
              "İşlenen": s.processed, "Ort. işlem (s)": round(s.avg_process_s, 1),
              "Ort. hazırlık (s)": round(s.avg_setup_s, 1), "Kod": s.station_id} for s in sim.stations]
@@ -124,7 +135,7 @@ def bottleneck_findings(bn: dict, layout: Layout) -> list[str]:
     bid = bn["bottleneck_station_id"]
     if bid:
         t = bn["ranking"][0]
-        out.append(f"Darboğaz adayı: {names.get(bid, bid)} (kullanım %{t['utilization'] * 100:.1f}, ort. kuyruk "
+        out.append(f"Darboğaz adayı: {names.get(bid, bid)} (kullanım %{t['utilization'] * 100:.1f}{down_text(t)}, ort. kuyruk "
                    f"bekleme {t['avg_queue_wait_s']:.0f} s, maks. kuyruk {t['max_queue_len']}).")
     for rc in bn["resource_constraints"]:
         if rc["saturated"]:

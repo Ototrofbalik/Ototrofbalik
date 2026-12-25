@@ -14,10 +14,31 @@ from backend.analytics.bottleneck import (
     compare_results,
     empty_travel_modelled,
     empty_travel_share,
+    scope_mismatch,
 )
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
-from backend.analytics.heatmaps import from_to_matrix, station_time_queue, station_time_utilization
+from backend.analytics.heatmaps import (
+    from_to_matrix,
+    station_time_down,
+    station_time_queue,
+    station_time_utilization,
+)
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.machine_failures import (
+    EVERY,
+    OUTDATED,
+    REPAIR,
+    SINGLE_RUN,
+    describe,
+    failure_stations,
+    failures_modelled,
+    in_layout,
+    outdated,
+    read_entries,
+    to_entry,
+    total_down_hours,
+    total_failures,
+)
 from backend.analytics.scenario_costs import (
     HOURS,
     NEEDS_RERUN,
@@ -163,6 +184,8 @@ def dashboard(ctx: Ctx) -> None:
     if not val.valid:
         errors = sum(i.severity.value == "error" for i in val.issues)
         st.error(f"Layout geçersiz: {errors} hata. Ayrıntı için Layout Designer sayfasına bakın.")
+    if ctx.sim and outdated(ctx.sim, p):
+        st.warning(f"{OUTDATED} Simülasyonu yeniden çalıştırın.")
     st.markdown(_hero_html(p.layout, bid), unsafe_allow_html=True)
     with st.container(horizontal=True, horizontal_alignment="center", key="hero_actions"):
         run_sim, run_opt = actions.render_primary_actions(ctx)
@@ -192,6 +215,8 @@ def dashboard(ctx: Ctx) -> None:
         st.markdown("\n".join(f"- {f}" for f in labels.bottleneck_findings(bn, p.layout)))
         _section("İstasyon kullanımı (%)", 48)
         _chart(_utilization_figure(ctx.sim, p.layout, bid), "dash_util")
+        if failures_modelled(ctx.sim):
+            st.caption("Çubuğun üstündeki gri bölüm, makinenin arızalı durduğu süredir.")
     if ctx.opt:
         _, o = ctx.opt
         best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
@@ -200,13 +225,17 @@ def dashboard(ctx: Ctx) -> None:
 
 
 def _utilization_figure(sim, layout, bottleneck: str | None) -> go.Figure:
-    names = labels.station_names(layout)
+    names, broken = labels.station_names(layout), failures_modelled(sim)
+    x = [names.get(s.station_id, s.station_id) for s in sim.stations]
+    mark = {"text": ["darboğaz" if s.station_id == bottleneck else "" for s in sim.stations], "textposition": "outside"}
     fig = go.Figure(go.Bar(
-        x=[names.get(s.station_id, s.station_id) for s in sim.stations],
-        y=[s.utilization * 100 for s in sim.stations],
+        x=x, y=[s.utilization * 100 for s in sim.stations],
         marker_color=[theme.ALERT if s.station_id == bottleneck else theme.BLUE for s in sim.stations],
-        text=["darboğaz" if s.station_id == bottleneck else "" for s in sim.stations], textposition="outside",
-        hovertemplate="%{x}: %%{y:.1f}<extra></extra>"))
+        hovertemplate="%{x}: %%{y:.1f}" + (" çalışıyor" if broken else "") + "<extra></extra>", **({} if broken else mark)))
+    if broken:                                 # üstte, gri: makinenin bozuk durduğu süre
+        fig.add_bar(x=x, y=[s.down_share * 100 for s in sim.stations], marker_color=theme.FOG,
+                    hovertemplate="%{x}: %%{y:.1f} arızada<extra></extra>", **mark)
+        fig.update_layout(barmode="stack")
     fig.update_layout(height=320, margin={"t": 24, "b": 30, "l": 40, "r": 8}, paper_bgcolor=theme.WHITE,
                       plot_bgcolor=theme.WHITE, font={"family": theme.FONT_FIGURE, "color": theme.GRAPHITE},
                       showlegend=False, bargap=0.45)
@@ -410,6 +439,46 @@ def _sim_heatmaps(p, sim) -> None:
         "Saatlik kuyruk" if bin_min == 60 else f"Kuyruk ({bin_min} dakikalık dilimler)"))
     if ok:
         _chart(fig, "sim_hm_queue")
+    if not failures_modelled(sim):
+        return
+    ok, fig = state.guarded("Arıza ısı haritası", lambda: time_grid_figure(
+        station_time_down(sim, p.layout, bin_min * 60.0),
+        "Saatlik arıza" if bin_min == 60 else f"Arıza ({bin_min} dakikalık dilimler)"))
+    if ok:
+        _chart(fig, "sim_hm_down")
+
+
+_FAILURE_INPUTS = (
+    (EVERY, {"step": 1.0, "format": "%.2f", "placeholder": "ör. 40",
+             "help": "İki arıza arasında ortalama kaç saat çalıştığı. Boş beklediği süre sayılmaz. İstasyonda birden çok makine varsa "
+                     "makine başına girin."}),
+    (REPAIR, {"step": 5.0, "format": "%.1f", "placeholder": "ör. 45",
+              "help": "Bozulmadan yeniden çalışmaya hazır olana kadar geçen ortalama süre. Tamirciyi bekleme de içinde."}),
+)
+
+
+def _failure_fields(p) -> dict[str, tuple[float | None, float | None]]:
+    """İstasyon -> (saat, dakika). Boş alan "hiç bozulmaz" demektir, 0 değildir.
+
+    Anahtar kayıtlı değeri de taşır: değer başka yerden (asistan onayı, API) değişince alan yeni değerle açılır;
+    açık duran formdaki eski değer yenisinin üstüne yazılmaz. Alanın boşaltılabilmesi için bkz. `_cost_form`."""
+    stations, values = failure_stations(p), {}
+    with st.expander("Makine arızaları", expanded=bool(p.sim_config.failures)):
+        st.caption("Boş bırakılan makine hiç bozulmaz. Değerler simülasyonu çalıştırınca projeye kaydedilir; senaryolar ve optimizasyon da "
+                   "aynı değerleri kullanır.")
+        for i in range(0, len(stations), 2):
+            cols = st.columns(4)
+            for j, w in enumerate(stations[i:i + 2]):
+                saved = to_entry(p.sim_config.failures.get(w.id))
+                values[w.id] = tuple(_failure_input(cols[2 * j + k], f"{w.name}: {name}", f"mf_{p.id}_{w.id}_{k}_{saved[k]}",
+                                                    saved[k], **kw) for k, (name, kw) in enumerate(_FAILURE_INPUTS))
+    return values
+
+
+def _failure_input(col, label: str, key: str, saved: float | None, **kw) -> float | None:
+    if key not in st.session_state:
+        st.session_state[key] = saved
+    return col.number_input(label, min_value=0.0, value=None, key=key, **kw)
 
 
 def simulation(ctx: Ctx) -> None:
@@ -434,24 +503,30 @@ def simulation(ctx: Ctx) -> None:
             res_inputs.append((r, int(cnt), spd))
         empty = st.checkbox("Boş seyri modelle", value=base.empty_travel, key="sim_empty",
                             help="Araç ve operatör yeni işe bulunduğu yerden boş gider.")
+        entries = _failure_fields(p)
         go_ = st.form_submit_button("Simülasyonu çalıştır")
     if go_:
+        failures = None
         try:
+            failures = read_entries(p.layout, entries)
             cfg: SimConfig = base.model_copy(update={
                 "duration_s": dur * 3600, "warmup_s": warm * 3600, "seed": int(seed), "replications": int(reps),
-                "empty_travel": empty,
+                "empty_travel": empty, "failures": failures,
                 "resources": [r.model_copy(update={"count": n, "speed_mps": s}) for r, n, s in res_inputs]})
             SimConfig.model_validate(cfg.model_dump())
         except Exception as exc:  # noqa: BLE001
-            st.error(f"Geçersiz parametre: {exc}")
+            st.error(str(exc) if failures is None else f"Geçersiz parametre: {exc}")
         else:
-            if state.action_run_simulation(p.id, cfg):
+            saved = failures == base.failures or state.guarded("Arıza değerlerinin kaydı", services.save_failures, p.id, failures)[0]
+            if saved and state.action_run_simulation(p.id, cfg):
                 st.rerun()
     if not _need_sim(ctx):
         return
     sim = ctx.sim
     assert sim is not None
     k = sim.kpis
+    if outdated(sim, p):
+        st.warning(f"{OUTDATED} Simülasyonu yeniden çalıştırın.")
     _space(24)
     c = st.columns(4)
     c[0].metric("Verim (adet/saat)", f"{k.throughput_per_hour:.2f}")
@@ -463,11 +538,17 @@ def simulation(ctx: Ctx) -> None:
         c[0].metric("Yüklü taşıma (m)", f"{k.total_travel_distance_m:.0f}")
         c[1].metric("Boş seyir (m)", f"{k.empty_travel_distance_m:.0f}")
         c[2].metric("Boş seyir payı (%)", f"{empty_travel_share(k.total_travel_distance_m, k.empty_travel_distance_m) * 100:.1f}")
+    if failures_modelled(sim):
+        c = st.columns(4)
+        c[0].metric("Arıza sayısı", f"{round(total_failures(sim), 1):g}")
+        c[1].metric("Arızada geçen makine saati", f"{total_down_hours(sim, p.layout):.1f}")
+        if sim.config.replications == 1:
+            st.caption(SINGLE_RUN)
     st.caption(f"Seed {sim.seed}, replikasyon {sim.config.replications}.")
     st.info("\n".join([f"**Modellenmeyenler:** {', '.join(sim.not_modelled)}.", ""]
                       + [f"- {labels.sim_note(n)}" for n in sim.notes]))
     _section("İstasyonlar")
-    st.dataframe(labels.station_rows(sim, p.layout), hide_index=True)
+    st.dataframe(labels.station_rows(sim, p.layout), hide_index=True, placeholder="—")
     _section("Kaynaklar")
     st.dataframe(labels.resource_rows(sim), hide_index=True)
     if sim.ci95:
@@ -643,6 +724,9 @@ def _scenario_form(ctx: Ctx) -> tuple[bool, list[ResourceScenario], str | None, 
             searched = ctx.opt and ctx.opt[1].baseline_layout_id == p.layout.id
             st.caption("Son optimizasyon denenebilecek yeni bir yerleşim bulamadı." if searched else
                        "Optimize çalıştırılınca bulunan yeni yerleşimler de denenebilir.")
+        active = in_layout(p.layout, p.sim_config.failures)
+        st.caption(f"Makine arızaları: {describe(p.layout, active)}. Değerler Simulation sayfasında girilir." if active else
+                   "Makineler hiç bozulmaz kabul edilir. Arıza değerleri Simulation sayfasında girilir.")
         st.markdown("Kendi senaryonuz (mevcut adede göre fark; 0 = değişiklik yok)")
         resources = p.sim_config.resources
         c = st.columns(max(len(resources), 1))
@@ -680,10 +764,12 @@ def _scenario_form(ctx: Ctx) -> tuple[bool, list[ResourceScenario], str | None, 
     return sent, scenarios, error, reps
 
 
-def _scenario_results(exp, layout, alternatives: list) -> None:
+def _scenario_results(exp, p, alternatives: list) -> None:
+    layout = p.layout
     _section("Bulgular", 24)
-    if layouts_outdated(exp, alternatives):
-        st.warning(f"{OUTDATED_LAYOUT} Senaryoları yeniden çalıştırın.")
+    for stale, why in ((outdated(exp.baseline.sim, p), OUTDATED), (layouts_outdated(exp, alternatives), OUTDATED_LAYOUT)):
+        if stale:
+            st.warning(f"{why} Senaryoları yeniden çalıştırın.")
     st.markdown("\n".join(f"- {f}" for f in exp.findings))
     ok, fig = state.guarded("Senaryo grafiği", throughput_figure, exp, layout)
     if ok:
@@ -759,7 +845,7 @@ def _resource_scenarios(ctx: Ctx) -> None:
     if ok and latest is None:
         st.caption("Bu yerleşim için henüz senaryo sonucu yok.")
     elif ok:
-        _scenario_results(latest[1], p.layout, _alternatives(ctx))
+        _scenario_results(latest[1], p, _alternatives(ctx))
         _scenario_costs(p, latest[1])
 
 
@@ -779,12 +865,11 @@ def _comparison_notes(cmp) -> None:
 
 
 def _scope_warning(ctx: Ctx, best) -> bool:
-    """Son optimizasyon ile son simülasyondan yalnız birinde boş seyir varsa uyarır; True = karşılaştırılamaz."""
-    if ctx.sim is None or best is None or best.sim is None or empty_travel_modelled(ctx.sim) == empty_travel_modelled(best.sim):
-        return False
-    st.warning("Son optimizasyon ile son simülasyondan yalnız birinde boş seyir modellendi; sonuçları karşılaştırılamaz. "
-               "Aynı ayarla ikisini de yeniden çalıştırın.")
-    return True
+    """Son optimizasyon ile son simülasyonun modeli farklıysa uyarır; True = karşılaştırılamaz."""
+    why = scope_mismatch(ctx.sim, best.sim) if ctx.sim and best and best.sim else None
+    if why:
+        st.warning(f"Son optimizasyon ile son simülasyon karşılaştırılamaz: {why}. Aynı ayarla ikisini de yeniden çalıştırın.")
+    return why is not None
 
 
 def _best_occupancy(ctx: Ctx) -> None:
@@ -827,8 +912,7 @@ def _run_comparison(ctx: Ctx) -> None:
     _section("Saatlik doluluk: baseline / senaryo (ortak renk ölçeği)")
     _occupancy_compare(sa, pa.layout, sb, pb.layout, "cmp_hm_sel", ("Baseline", "Senaryo"))
     if cmp.savings is None:
-        st.write("Tasarruf ve ROI hesaplanamadı: " + ("proje maliyet verisi yok." if cmp.comparable
-                                                      else "koşulardan yalnız birinde boş seyir modellendi."))
+        st.write(f"Tasarruf ve ROI hesaplanamadı: {cmp.mismatch or 'proje maliyet verisi yok'}.")
     else:
         st.metric("Taşıma maliyeti tasarrufu (/saat)", f"{cmp.savings['travel_cost_per_hour']:.2f}")
         st.caption(f"Yatırımın geri ödemesi senaryo deneyinden, {builder.COST_TITLE} bölümünde hesaplanır.")
