@@ -24,7 +24,13 @@ from backend.schemas import (
     VehicleType,
 )
 from backend.simulation.engine import VEHICLE_TR
-from backend.simulation.experiments import layout_only, layout_trial, paired_interval, single_addition
+from backend.simulation.experiments import (
+    layout_only,
+    layout_trial,
+    paired_interval,
+    scenario_name,
+    single_addition,
+)
 
 MARGIN, WAGE, HOURS = "margin_per_unit", "labor_cost_per_hour", "work_hours_per_day"
 RELOCATION, DOWNTIME = "relocation_cost_per_station", "relocation_downtime_h"
@@ -117,7 +123,7 @@ def scenario_costs(exp: ScenarioExperiment, project: Project) -> ScenarioCosts |
     rank = {i: n for n, i in enumerate(exp.ranking)}
     rows.sort(key=lambda r: (r.net_per_hour is None, -r.net_per_hour.mean if r.net_per_hour else 0.0, rank[r.scenario_id]))
     entered = any(read_cost(cost, f.key) is not None for f in fields if not f.optional)
-    headline, rest = _findings(exp, rows, net, cost) if entered else ([], [])
+    headline, rest = _findings(exp, project, rows, net, cost) if entered else ([], [])
     return ScenarioCosts(currency=cost.currency, assumed=cost.assumed, work_hours_per_day=cost.work_hours_per_day, entered=entered,
                          rows=rows, headline=headline, findings=headline + rest, notes=_notes(exp, project, rows, cost, fields))
 
@@ -213,7 +219,16 @@ def _part_of(a: ResourceScenario, b: ResourceScenario) -> bool:
     return within(a, b) and not within(b, a)
 
 
-def _findings(exp: ScenarioExperiment, rows: list[ScenarioCost], net: dict[str, np.ndarray],
+def _added(project: Project, a: ResourceScenario, b: ResourceScenario) -> str:
+    """b'nin a'nın üstüne eklediği değişiklikler: "+1 makine (Drilling)" veya "yeni yerleşim (Alternatif 2)"."""
+    def extra(big: dict, small: dict) -> dict:
+        return {k: n - small.get(k, 0) for k, n in big.items()}
+    layout = (b.layout_label or b.layout.name) if b.layout is not None and a.layout is None else None
+    name = scenario_name(project, extra(b.vehicle_delta, a.vehicle_delta), extra(b.station_capacity_delta, a.station_capacity_delta), layout)
+    return name[0].lower() + name[1:]
+
+
+def _findings(exp: ScenarioExperiment, project: Project, rows: list[ScenarioCost], net: dict[str, np.ndarray],
               cost: CostConfig) -> tuple[list[str], list[str]]:
     """(özet, diğerleri). Özet: en iyi seçenek ve onun fazladan yatırımının karşılığı."""
     sc = {o.scenario.id: o.scenario for o in exp.outcomes}
@@ -239,8 +254,9 @@ def _findings(exp: ScenarioExperiment, rows: list[ScenarioCost], net: dict[str, 
     for b in priced:                         # büyük senaryonun fazladan yatırımı, içindeki en iyi küçük senaryoya göre ne getiriyor?
         inner = [a for a in winners if _part_of(sc[a.scenario_id], sc[b.scenario_id])]
         if inner:
-            (top if b is winners[0] else rest).append(
-                _upgrade(inner[0], b, sc, _interval(net[b.scenario_id] - net[inner[0].scenario_id]), cur, day))
+            a = inner[0]
+            step = f"{sc[a.scenario_id].name} seçeneğine ek olarak {_added(project, sc[a.scenario_id], sc[b.scenario_id])}"
+            (top if b is winners[0] else rest).append(_upgrade(step, a, b, _interval(net[b.scenario_id] - net[a.scenario_id]), cur, day))
 
     single = next((r for r in priced if single_addition(sc[r.scenario_id])), None)
     alone = next((r for r in priced if layout_only(sc[r.scenario_id])), None)
@@ -254,18 +270,17 @@ def _findings(exp: ScenarioExperiment, rows: list[ScenarioCost], net: dict[str, 
     return top, rest
 
 
-def _upgrade(a: ScenarioCost, b: ScenarioCost, sc: dict[str, ResourceScenario], d: Interval, cur: str, day: float) -> str:
+def _upgrade(step: str, a: ScenarioCost, b: ScenarioCost, d: Interval, cur: str, day: float) -> str:
     """b, a'nın üstüne ne ekliyor: ek saatlik kazanç ve fazladan tek seferlik maliyetin geri dönüşü."""
-    step = f"{sc[a.scenario_id].name} seçeneğinden {sc[b.scenario_id].name} seçeneğine"
     extra = None if a.one_off is None or b.one_off is None else b.one_off - a.one_off
     nd = decimals(d.lo, d.hi)
     if not d.significant:
-        return f"{step} geçmenin ek kazancı belirsiz" + (
+        return f"{step} için net kazanç farkı belirsiz" + (
             f"; ek yatırımın ({money(extra)} {cur}) geri döneceği gösterilemiyor." if extra else ".")
     if d.mean < 0:
-        return f"{step} geçmek saatte {money(-d.mean, nd=nd)} {cur} kaybettiriyor ({_range(d, nd)})."
+        return f"{step} saatte {money(-d.mean, nd=nd)} {cur} kaybettiriyor ({_range(d, nd)})."
     back = _payback(extra, d, day)
-    return f"{step} geçmek saatte {money(d.mean, nd=nd)} {cur} daha kazandırıyor ({_range(d, nd)})" + (
+    return f"{step} saatte {money(d.mean, nd=nd)} {cur} daha kazandırıyor ({_range(d, nd)})" + (
         "; ek yatırım tutarı girilmedi." if extra is None else "." if back is None else
         f"; ek {money(extra)} {cur} yaklaşık {_days(back.mean)} iş gününde geri döner.")
 

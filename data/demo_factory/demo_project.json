@@ -327,8 +327,8 @@
   },
   "cost": {
     "cost_per_meter": {
-      "operator": 0.05,
-      "forklift": 0.2
+      "operator": 0.0,
+      "forklift": 0.02
     },
     "labor_cost_per_hour": null,
     "currency": "TRY",

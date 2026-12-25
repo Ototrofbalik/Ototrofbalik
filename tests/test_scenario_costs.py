@@ -241,7 +241,7 @@ def test_best_option_and_what_extra_investment_buys(demo, build):
     assert c.findings == [
         "Girilen maliyetlerle net kazancı en yüksek: op+makine (+202 TRY/saat, %95 aralık +152 ile +252); "
         "tek seferlik 1.000.000 TRY yaklaşık 619 iş gününde geri döner.",
-        "op seçeneğinden op+makine seçeneğine geçmek saatte 60 TRY daha kazandırıyor (%95 aralık +10 ile +110); "
+        "op seçeneğine ek olarak +1 makine (Drilling) saatte 60 TRY daha kazandırıyor (%95 aralık +10 ile +110); "
         "ek 1.000.000 TRY yaklaşık 2.083 iş gününde geri döner.",
         "Tek seferlik maliyetler hariç, op seçeneği yerlesim seçeneğine göre saatte 30,67 TRY daha fazla kazandırıyor "
         "(%95 aralık +27,80 ile +33,54)."]
@@ -253,11 +253,11 @@ def test_best_option_and_what_extra_investment_buys(demo, build):
 def test_unclear_and_losing_extra_investment(demo, build):
     cases = {**CASES, "op+makine": (1, 0, 1, False, *ONE_OP)}                   # makine op'un üstüne hiçbir şey katmıyor
     c, _ = _priced(demo, build("op", "op+makine", cases=cases))
-    assert ("op seçeneğinden op+makine seçeneğine geçmenin ek kazancı belirsiz; ek yatırımın (1.000.000 TRY) geri döneceği "
-            "gösterilemiyor.") in c.findings
+    assert ("op seçeneğine ek olarak +1 makine (Drilling) için net kazanç farkı belirsiz; ek yatırımın (1.000.000 TRY) "
+            "geri döneceği gösterilemiyor.") in c.findings
     cases["op+fk"] = (1, 1, 0, False, *ONE_OP)
     c, _ = _priced(demo, build("op", "op+fk", cases=cases))
-    assert "op seçeneğinden op+fk seçeneğine geçmek saatte 600 TRY kaybettiriyor (%95 aralık -600 ile -600)." in c.findings
+    assert "op seçeneğine ek olarak +1 forklift saatte 600 TRY kaybettiriyor (%95 aralık -600 ile -600)." in c.findings
 
 
 def test_only_the_extra_part_of_the_investment_counts(demo, build):
@@ -265,8 +265,10 @@ def test_only_the_extra_part_of_the_investment_counts(demo, build):
     cases = {**CASES, "op+yerlesim": (1, 0, 0, True, [9.0, 10.1, 10.9], [400, 480, 400])}
     c, r = _priced(demo, build("yerlesim", "op+yerlesim", cases=cases))
     assert r["yerlesim"].one_off == r["op+yerlesim"].one_off > 0
-    assert c.findings[1] == ("yerlesim seçeneğinden op+yerlesim seçeneğine geçmek saatte 250 TRY daha kazandırıyor "
-                             "(%95 aralık +250 ile +250).")
+    assert c.findings[1] == "yerlesim seçeneğine ek olarak +1 operatör saatte 250 TRY daha kazandırıyor (%95 aralık +250 ile +250)."
+    cases["op"] = (1, 0, 0, False, [8.9, 10.0, 10.8], BASE[1])
+    c, r = _priced(demo, build("op", "op+yerlesim", cases=cases))
+    assert c.findings[1].startswith("op seçeneğine ek olarak yeni yerleşim (Alternatif 2) saatte ") and c.findings[1].endswith("geri döner.")
 
 
 def test_missing_investment_is_said_in_the_finding(demo, build):
