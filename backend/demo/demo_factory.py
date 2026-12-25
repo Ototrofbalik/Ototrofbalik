@@ -74,7 +74,8 @@ def build_demo_project() -> Project:
             ResourceConfig(vehicle=VehicleType.FORKLIFT, count=1, speed_mps=2.5, load_time_s=15, unload_time_s=15),
         ],
     )
-    cost = CostConfig(cost_per_meter={VehicleType.OPERATOR: 0.05, VehicleType.FORKLIFT: 0.20}, assumed=True)
+    # Yol maliyeti yalnız enerji ve aşınmadır: yürümenin ücret dışında maliyeti yok, forklift ~180 TRY / hareket saati
+    cost = CostConfig(cost_per_meter={VehicleType.OPERATOR: 0.0, VehicleType.FORKLIFT: 0.02}, assumed=True)
     return Project(
         id="demo-project", name="FactoryFlow Demo", description="30x20 m örnek üretim hattı", is_demo=True,
         layout=build_demo_layout(), products=[product], sim_config=sim, cost=cost, data_label=DEMO_LABEL,

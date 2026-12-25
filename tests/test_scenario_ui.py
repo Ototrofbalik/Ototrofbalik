@@ -191,7 +191,7 @@ def test_best_layout_is_offered_and_compared_side_by_side(app):
     d = layout_effect(exp, services.get_best_alternative(PID).layout)
     assert signed(d.mean) in next(r for r in rows if r[0] == name)[2]
     assert any(f"{name} seçeneğine göre" in f or f"{name} seçeneği" in f or "anlamlı fark yok" in f for f in exp.findings)
-    assert "taşımanın maliyeti" in _text(app)
+    assert "yalnız üretimi gösterir" in _text(app)
     assert len(services.list_layout_versions(PID)) == 1                       # yerleşim kaydedilmez
 
 

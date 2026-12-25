@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .common import Strict, VehicleType
 from .flow import Route
@@ -17,12 +18,28 @@ class ResourceConfig(Strict):
     unload_time_s: float = Field(default=10.0, ge=0)
 
 
+Amount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
 class CostConfig(Strict):
-    """Opsiyonel. Yoksa ROI/tasarruf HESAPLANMAZ."""
-    cost_per_meter: dict[VehicleType, float] = Field(default_factory=dict)
-    labor_cost_per_hour: float | None = None
+    """Opsiyonel. None veya eksik anahtar = girilmedi (0 ile aynı değil); girilmeyene bağlı sonuç HESAPLANMAZ.
+    Girdilerin anlamı ve formüller: docs/scenario_costs.md"""
+    cost_per_meter: dict[VehicleType, Amount] = Field(default_factory=dict)          # yol: yalnız enerji ve aşınma
+    labor_cost_per_hour: Amount | None = None                                        # bir operatör
+    vehicle_cost_per_hour: dict[VehicleType, Amount] = Field(default_factory=dict)   # bir forklift / AGV
+    machine_price: dict[str, Amount] = Field(default_factory=dict)                   # istasyon kimliği -> bir ek makine
+    relocation_cost_per_station: Amount | None = None
+    relocation_downtime_h: Amount | None = None                                      # taşıma boyunca toplam üretim duruşu
+    margin_per_unit: Amount | None = None                                            # satış fiyatı - ürün başına değişen maliyet
+    work_hours_per_day: float = Field(default=8.0, gt=0, le=24)
     currency: str = "TRY"
     assumed: bool = True   # demo verisi varsayımsal
+
+    @model_validator(mode="after")
+    def _one_place_for_wages(self) -> CostConfig:
+        if VehicleType.OPERATOR in self.vehicle_cost_per_hour:
+            raise ValueError("Operatörün saatlik maliyeti labor_cost_per_hour alanına yazılır.")
+        return self
 
 
 class SimConfig(Strict):
@@ -119,6 +136,7 @@ class SimResult(Strict):
     resources: list[ResourceStats]
     events: list[EventRecord] = Field(default_factory=list)   # replikasyon 0 (çok büyükse kısaltma notu notes'ta)
     replication_kpis: list[SimKPIs] = Field(default_factory=list)
+    replication_resources: list[list[ResourceStats]] = Field(default_factory=list)   # replications>1; eski kayıtlarda boş
     ci95: dict[str, CI] = Field(default_factory=dict)         # kpi adı -> CI (replications>1)
     bottleneck_station_id: str | None = None
     empty_routes: list[Route] = Field(default_factory=list)   # replikasyon 0'da kullanılan boş seyir rotaları (leg: pickup|work)

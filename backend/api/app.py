@@ -9,11 +9,13 @@ from fastapi.responses import JSONResponse
 from backend import services
 from backend.integrations import integration_status
 from backend.schemas import (
+    CostConfig,
     Layout,
     OptimizationConfig,
     OptimizationResult,
     Project,
     ResourceScenario,
+    ScenarioCosts,
     ScenarioExperiment,
     ScenarioExperimentConfig,
     SimConfig,
@@ -94,6 +96,12 @@ def put_project(project_id: str, project: Project) -> Project:
     return services.save_project(project)
 
 
+@router.put("/projects/{project_id}/cost", response_model=CostConfig)
+def put_cost(project_id: str, cost: CostConfig) -> CostConfig:
+    """Projenin maliyetlerini değiştirir; simülasyon sonuçları ve yerleşim sürümleri aynı kalır."""
+    return services.save_costs(project_id, cost)
+
+
 @router.get("/projects/{project_id}/export/json")
 def export_json(project_id: str) -> Response:
     return Response(services.export_project_json(project_id), media_type="application/json")
@@ -171,7 +179,7 @@ def get_simulation(run_id: int) -> SimResult:
     return services.get_simulation(run_id)
 
 
-# ---- kaynak senaryoları
+# ---- senaryolar
 @router.get("/projects/{project_id}/resource-scenarios/suggested", response_model=list[ResourceScenario])
 def suggested_resource_scenarios(project_id: str) -> list[ResourceScenario]:
     return services.suggest_resource_scenarios(project_id)
@@ -189,6 +197,12 @@ def latest_resource_scenarios(project_id: str, layout_id: str | None = Query(def
     if found is None:
         raise HTTPException(404, "Bu layout için kayıtlı senaryo deneyi yok.")
     return found[1]
+
+
+@router.get("/projects/{project_id}/resource-scenarios/costs", response_model=ScenarioCosts)
+def scenario_costs(project_id: str, layout_id: str | None = Query(default=None)) -> ScenarioCosts:
+    """Son senaryo deneyinin, projedeki güncel maliyetlerle net kazancı ve geri ödemesi."""
+    return services.get_scenario_costs(project_id, layout_id)
 
 
 # ---- optimizasyon

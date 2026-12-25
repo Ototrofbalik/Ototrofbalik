@@ -11,6 +11,7 @@ from backend.routing.engine import (
 )
 from backend.schemas import (
     Corridor,
+    CostConfig,
     Facility,
     FlowEdge,
     Layout,
@@ -192,7 +193,9 @@ def test_flow_metrics_demo_hand_calculated():
     assert m.operator_walking_m_per_hour == pytest.approx(11 * (18 + 17))
     assert m.agv_m_per_hour == 0
     assert m.transport_time_s_per_hour == pytest.approx(11 * 105 / 2.5 + 11 * 35 / 1.2)
-    assert m.material_handling_cost_per_hour == pytest.approx(11 * 105 * 0.20 + 11 * 35 * 0.05)
+    assert m.material_handling_cost_per_hour == pytest.approx(11 * 105 * 0.02)            # demo: yürüme ücretsiz
+    p3 = p.model_copy(update={"cost": CostConfig(cost_per_meter={VehicleType.OPERATOR: 0.05, VehicleType.FORKLIFT: 0.20})})
+    assert compute_flow_metrics(p3.layout, edges, rs, p3).material_handling_cost_per_hour == pytest.approx(11 * 105 * 0.20 + 11 * 35 * 0.05)
     assert m.distance_per_unit_m == pytest.approx(140.0)
     assert len(m.cells) == 6 and sum(c.metres_per_hour for c in m.cells) == pytest.approx(1540)
 

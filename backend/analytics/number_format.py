@@ -7,3 +7,16 @@ def signed(x: float, nd: int = 2) -> str:
     if x and not round(x, nd) and nd == 2:
         nd = 3
     return f"{x:+.{nd}f}".replace(".", ",")
+
+
+def decimals(*xs: float) -> int:
+    """Birlikte okunan tutarların ortak basamağı: en büyüğü 100 veya üstüyse kuruşsuz, değilse iki basamak."""
+    return 0 if max((abs(x) for x in xs), default=0.0) >= 100 else 2
+
+
+def money(x: float, sign: bool = False, nd: int | None = None) -> str:
+    """Türkçe yazımlı tutar: 1.234 / 84,50 / +142. Sıfıra yuvarlanan tutar işaretsiz "0" yazılır."""
+    nd = decimals(x) if nd is None else nd
+    if not round(x, nd):
+        return "0"
+    return f"{x:{'+' if sign else ''},.{nd}f}".translate(str.maketrans(",.", ".,"))

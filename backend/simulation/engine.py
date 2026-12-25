@@ -572,6 +572,7 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
         resources=_aggregate_resources([r.resources for r in reps]),
         events=reps[0].events,
         replication_kpis=kp if cfg.replications > 1 else [],
+        replication_resources=[r.resources for r in reps] if cfg.replications > 1 else [],
         ci95=_ci95(kp),
         notes=notes, empty_routes=reps[0].empty_routes,
     )

@@ -117,6 +117,21 @@ def test_pairing_ignores_zero_entries_and_removals(exp, best):
     assert not any("eksi-bir" in f for f in experiments._layout_findings([o["lay"], less]))
 
 
+def test_uncertain_first_place_does_not_hide_a_clear_gain(exp):
+    """Ortalaması en yüksek senaryo belirsizse "hiçbiri artırmadı" denmez; anlamlı artıranların en iyisi yazılır."""
+    o = _by_id(exp)
+
+    def with_gain(out, gain, half):
+        d = out.delta("throughput_per_hour").model_copy(update={
+            "mean": gain, "lo": gain - half, "hi": gain + half, "significant": half < gain})
+        return out.model_copy(update={"deltas": [d]})
+
+    unsure, clear = with_gain(o["fk"], 0.5, 0.6), with_gain(o["op"], 0.4, 0.1)
+    assert experiments._top([unsure, clear]) == "Verimi anlamlı artıran en iyi seçenek: op (+0,40 adet/saat, %95 aralık +0,30 ile +0,50)."
+    assert experiments._top([clear, unsure]).startswith("Verimi en çok artıran: op (")
+    assert experiments._top([unsure]).startswith("Denenen senaryoların hiçbiri")
+
+
 def test_layout_is_not_called_a_smaller_change_than_adding_people(exp):
     """7 istasyon taşımak, 'daha az değişiklik' diye önerilmez; önerilen seçenek en iyinin parçası olmalı."""
     o = _by_id(exp)
@@ -131,11 +146,10 @@ def test_layout_is_not_called_a_smaller_change_than_adding_people(exp):
     assert experiments._leaner([both, with_gain(o["op"], 3.9)])[0].startswith("Daha az değişiklikle: op tek başına")
 
 
-def test_relocation_cost_is_disclosed_only_when_layout_changes(demo, exp):
-    assert any("taşımanın maliyeti" in n for n in exp.notes)
+def test_notes_say_the_table_is_output_only(demo, exp):
+    assert any("yalnız üretimi gösterir" in n and "istasyon taşıma" in n for n in exp.notes)
     p, routes = demo
     plain = run_scenario_experiment(p, routes, ScenarioExperimentConfig(replications=2, scenarios=[sc("op", v={OP: 1})]))
-    assert not any("yerleşim" in n and "taşımanın" in n for n in plain.notes)
     assert not any("yeni yerleşim" in f for f in plain.findings)
 
 

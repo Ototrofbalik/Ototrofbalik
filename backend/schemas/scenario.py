@@ -78,3 +78,36 @@ class ScenarioExperiment(Strict):
     ranking: list[str]                     # senaryo id'leri, ortalama verim farkına göre büyükten küçüğe
     findings: list[str] = Field(default_factory=list)   # yalnız hesaplanmış sayılardan üretilen Türkçe cümleler
     notes: list[str] = Field(default_factory=list)      # varsayımlar / sınırlar
+
+
+class Interval(Strict):
+    mean: float
+    lo: float
+    hi: float
+    significant: bool          # aralık sıfırı içermiyor
+
+
+class ScenarioCost(Strict):
+    """Bir senaryonun mevcut duruma göre parasal etkisi (artı = kazanç, eksi = maliyet). İlk üç kalemin toplamı net kazançtır.
+    None = gereken maliyet girilmedi (`missing`)."""
+    scenario_id: str
+    output_per_hour: float | None              # ek üretimin katkı payı
+    resources_per_hour: float | None           # eklenen/çıkarılan operatör ve araç
+    travel_per_hour: float                     # yol maliyetindeki değişim
+    net_per_hour: Interval | None              # tekrar çiftlerinden %95 aralık
+    one_off: float | None                      # makine, istasyon taşıma ve duruş
+    payback_days: Interval | None              # yalnız tek seferlik maliyet varsa ve net kazanç anlamlı biçimde artıysa
+    break_even_margin: float | None            # saatlik maliyeti karşılayan katkı payı; üretim artışı anlamlı değilse None
+    missing: list[str]
+
+
+class ScenarioCosts(Strict):
+    """Kayıtlı deneyin, projedeki güncel maliyetlerle hesaplanan parasal sonucu (saklanmaz)."""
+    currency: str
+    assumed: bool
+    work_hours_per_day: float
+    entered: bool                              # yol maliyeti dışında en az bir maliyet girildi
+    rows: list[ScenarioCost]                   # net kazanca göre azalan; hesaplanamayanlar sonda
+    headline: list[str]                        # findings'in rapor özetine giren kısmı
+    findings: list[str]
+    notes: list[str]

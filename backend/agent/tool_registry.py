@@ -489,7 +489,18 @@ def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> Handle
         "scenarios": [{"id": o.scenario.id, "name": o.scenario.name, "bottleneck_station_id": o.sim.bottleneck_station_id,
                        "layout_change": _dump(o.layout_change) if o.layout_change else None,
                        "deltas": [_dump(d) for d in o.deltas if d.name in keep]} for o in exp.outcomes],
-        "ranking": exp.ranking, "findings": exp.findings, "notes": exp.notes})
+        "ranking": exp.ranking, "findings": exp.findings, "notes": exp.notes, "costs": _scenario_costs(exp, project)})
+
+
+def _scenario_costs(exp: Any, project: Project) -> dict[str, Any]:
+    """Kullanıcının girdiği maliyetlerle parasal sonuç; girilmediyse yalnız eksiklerin adı (sayı yok)."""
+    from backend.analytics.scenario_costs import NOT_ENTERED, cost_fields, scenario_costs
+
+    costs = scenario_costs(exp, project)
+    if costs is not None and costs.entered:
+        return _dump(costs)
+    return {"entered": False, "missing": [f.label for f in cost_fields(exp, project) if not f.optional],
+            "message": f"{NOT_ENTERED} Kullanıcı bu değerleri Scenario Comparison sayfasındaki Maliyet ve kazanç bölümünde girer."}
 
 
 def _get_sim(ctx: ToolContext, run_id: int | None, project_id: str | None) -> tuple[int | None, Any]:
@@ -669,7 +680,8 @@ _SPECS = [
     _spec("run_simpy_simulation", "SimPy simülasyonunu çalıştırır ve sonucu kaydeder.",
           RunSimulationArgs, _run_sim),
     _spec("run_resource_scenarios", "Operatör, araç veya makine ekleme/çıkarma ve en iyi yerleşim senaryolarını mevcut durumla "
-          "aynı rastgele akışlarla karşılaştırır (eşleştirilmiş %95 aralık). Projeyi değiştirmez.",
+          "aynı rastgele akışlarla karşılaştırır (eşleştirilmiş %95 aralık); maliyet girildiyse net kazanç ve geri ödemeyi de verir. "
+          "Projeyi değiştirmez.",
           RunResourceScenariosArgs, _resource_scenarios),
     _spec("get_simulation_metrics", "Kayıtlı bir simülasyon koşusunun KPI'larını getirir.",
           GetSimulationMetricsArgs, _sim_metrics),

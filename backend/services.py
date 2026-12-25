@@ -52,6 +52,7 @@ from backend.schemas import (
     ResourceScenario,
     RouteSet,
     RouteStep,
+    ScenarioCosts,
     ScenarioExperiment,
     ScenarioExperimentConfig,
     SimConfig,
@@ -205,6 +206,16 @@ def save_project(project: Project) -> Project:
         _store_layout(s, row, project.layout)
         s.flush()
         return _project_from_rows(s, row)
+
+
+def save_costs(project_id: str, cost: CostConfig) -> CostConfig:
+    """Yalnız projenin maliyetlerini değiştirir: yeni yerleşim sürümü açmaz, kayıtlı sonuçlara dokunmaz."""
+    with session_scope() as s:
+        row = s.get(ProjectRow, project_id)
+        if row is None:
+            raise NotFoundError(f"Proje bulunamadı: {project_id}")
+        row.cost = cost.model_dump(mode="json")
+    return cost
 
 
 def list_projects() -> list[dict[str, Any]]:
@@ -416,7 +427,7 @@ def apply_optimization_alternative(project_id: str, opt_id: int, alternative_id:
     raise NotFoundError(f"Alternatif bulunamadı: {alternative_id}")
 
 
-# --------------------------------------------------------------------------- kaynak senaryoları
+# --------------------------------------------------------------------------- senaryolar
 def get_best_alternative(project_id: str) -> LayoutAlternative | None:
     """Son optimizasyonun en iyi alternatifi; yalnız AKTİF yerleşimden türetildiyse ve istasyon taşıyorsa, yoksa None."""
     latest = get_latest_optimization(project_id)
@@ -460,6 +471,19 @@ def get_latest_scenario_experiment(project_id: str, layout_id: str | None = None
             ScenarioExperimentRow.layout_id == (layout_id or prow.active_layout_id))
             .order_by(ScenarioExperimentRow.id.desc()).limit(1))
         return (row.id, ScenarioExperiment.model_validate(row.result)) if row else None
+
+
+def get_scenario_costs(project_id: str, layout_id: str | None = None) -> ScenarioCosts:
+    """Son senaryo deneyinin, projedeki güncel maliyetlerle parasal sonucu (saklanmaz, her çağrıda hesaplanır)."""
+    from backend.analytics.scenario_costs import NEEDS_RERUN, scenario_costs
+
+    found = get_latest_scenario_experiment(project_id, layout_id)
+    if found is None:
+        raise NotFoundError("Bu layout için kayıtlı senaryo deneyi yok.")
+    costs = scenario_costs(found[1], get_project(project_id, layout_id))
+    if costs is None:
+        raise ValueError(NEEDS_RERUN)
+    return costs
 
 
 # --------------------------------------------------------------------------- agent kayıtları

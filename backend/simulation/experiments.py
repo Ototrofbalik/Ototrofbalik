@@ -122,23 +122,25 @@ def apply_scenario(project: Project, sc: ResourceScenario) -> Project:
 _SCALES_WITH_OUTPUT = {"total_travel_distance_m", "total_travel_time_s", "empty_travel_distance_m"}
 
 
+def paired_interval(d: np.ndarray, scale: float) -> tuple[float, float, float, bool]:
+    """Eşleştirilmiş farkların ortalaması, %95 t aralığı ve aralığın sıfırı dışlayıp dışlamadığı."""
+    m = float(d.mean())
+    half = float(sp_stats.t.ppf(0.975, len(d) - 1)) * float(d.std(ddof=1)) / sqrt(len(d))
+    tol = 1e-9 * max(1.0, abs(scale))                    # kayan nokta artığı fark sayılmaz
+    return m, m - half, m + half, m - half > tol or m + half < -tol
+
+
 def paired_deltas(base: SimResult, scen: SimResult) -> list[PairedDelta]:
     """Replikasyon i'nin iki taraftaki farkı üzerinden ortalama ± t(0.975, n-1)·s/√n."""
     n = len(base.replication_kpis)
     if n < 2 or n != len(scen.replication_kpis):
         raise SimulationError("Eşleştirilmiş karşılaştırma için iki tarafta eşit ve en az 2 replikasyon gerekir.")
-    tcrit = float(sp_stats.t.ppf(0.975, n - 1))
     out = []
     for name, (unit, direction) in _KPI_META.items():
         b = np.array([float(getattr(k, name)) for k in base.replication_kpis])
         s = np.array([float(getattr(k, name)) for k in scen.replication_kpis])
-        d = s - b
-        m = float(d.mean())
-        half = tcrit * float(d.std(ddof=1)) / sqrt(n)
-        lo, hi = m - half, m + half
-        tol = 1e-9 * max(1.0, abs(float(b.mean())))      # kayan nokta artığı fark sayılmaz
-        sig = lo > tol or hi < -tol
         bm = float(b.mean())
+        m, lo, hi, sig = paired_interval(s - b, bm)
         out.append(PairedDelta(name=name, unit=unit, baseline=bm, scenario=float(s.mean()), mean=m, lo=lo, hi=hi,
                                pct=(m / bm * 100.0) if bm else None, significant=sig,
                                better=((m > 0) == (direction > 0))
@@ -254,10 +256,12 @@ def headline(exp: ScenarioExperiment) -> list[str]:
 
 
 def _top(ranked: list[ScenarioOutcome]) -> str:
-    d = ranked[0].delta("throughput_per_hour")
-    if d.significant and d.mean > 0:
-        return f"Verimi en çok artıran: {ranked[0].scenario.name} ({signed(d.mean)} adet/saat, {_range(d)})."
-    return "Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı."
+    """Anlamlı artıranların en iyisi. Ortalaması daha yüksek ama belirsiz bir senaryo varsa "en çok artıran" denmez."""
+    o = next((o for o in ranked if (d := o.delta("throughput_per_hour")).significant and d.mean > 0), None)
+    if o is None:
+        return "Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı."
+    d, lead = o.delta("throughput_per_hour"), "Verimi en çok artıran" if o is ranked[0] else "Verimi anlamlı artıran en iyi seçenek"
+    return f"{lead}: {o.scenario.name} ({signed(d.mean)} adet/saat, {_range(d)})."
 
 
 def _size(o: ScenarioOutcome) -> int:
@@ -292,11 +296,19 @@ def _adds(sc: ResourceScenario) -> tuple[dict[VehicleType, int], dict[str, int]]
     return ({v: n for v, n in sc.vehicle_delta.items() if n}, {w: n for w, n in sc.station_capacity_delta.items() if n})
 
 
+def layout_only(sc: ResourceScenario) -> bool:
+    return sc.layout is not None and not sc.changes_resources
+
+
+def single_addition(sc: ResourceScenario) -> bool:
+    """Yerleşim aynı, yalnız bir kaynağın veya makinenin adedi bir artıyor."""
+    return sc.layout is None and [n for d in _adds(sc) for n in d.values()] == [1]
+
+
 def _side_by_side(ranked: list[ScenarioOutcome]) -> list[str]:
     """Tek başına yeni yerleşim ile en iyi tek kaynak ekleme arasındaki doğrudan fark; ikisi de işe yaramıyorsa boş."""
-    alone = next((o for o in ranked if o.scenario.layout is not None and not o.scenario.changes_resources), None)
-    single = next((o for o in ranked if o.scenario.layout is None and _size(o) == 1
-                   and 1 in [n for d in _adds(o.scenario) for n in d.values()]), None)
+    alone = next((o for o in ranked if layout_only(o.scenario)), None)
+    single = next((o for o in ranked if single_addition(o.scenario)), None)
     if not (alone and single and any((d := o.delta("throughput_per_hour")).significant and d.mean > 0 for o in (alone, single))):
         return []
     lose, win = (alone, single) if _pair(alone, single).mean > 0 else (single, alone)
@@ -356,9 +368,8 @@ def _notes(config: ScenarioExperimentConfig, base: SimResult, outcomes: list[Sce
                    "tek koşudan bu yüzden farklı olabilir.")
     if any(any(s.station_capacity_delta.values()) for s in config.scenarios):
         out.append("Eklenen makine aynı istasyonda paralel çalışır; kapladığı alan yerleşimde kontrol edilmez.")
-    if any(s.layout is not None for s in config.scenarios):
-        out.append("Yeni yerleşimde istasyonları taşımanın maliyeti ve taşıma sırasındaki üretim duruşu hesaba katılmaz.")
-    out.append("Yatırım ve işçilik maliyeti hesaba katılmaz; verim artışı tek başına yatırım gerekçesi değildir.")
+    out.append("Bu tablo yalnız üretimi gösterir. İşçilik, yatırım, istasyon taşıma ve duruş maliyeti, girilen değerlerle "
+               "Maliyet ve kazanç bölümünde hesaplanır.")
     out.append(f"Modellenmeyenler: {', '.join(base.not_modelled)}.")
     missing = "Boş dönüş rotası bulunamadı"
     out.extend(n for n in base.notes if n.startswith(missing))
