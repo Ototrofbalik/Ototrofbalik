@@ -10,7 +10,7 @@ Sorumlu: backend/simulation/, analytics/, docs/simulation_methodology.md.
 - Olay logu: tüm EventType'lar. Süre ayrışımı: işlem, hazırlık, taşıma, yükleme/boşaltma, kaynak bekleme, kuyruk ayrı ayrı.
 - KPI: throughput, cycle/lead time, avg WIP (zaman ağırlıklı), utilization'lar, kuyruk, mesafe/süre. Little yasası testi (L=λW).
 - Replikasyon seed+i, %95 t-güven aralığı (scipy). CRN: arrival RNG ve process RNG ayrı Generator; aynı seed => aynı varış akışı iki senaryoda.
-- Warmup desteği. Modellenmeyenleri not_modelled'da bırak (arıza, trafik, vardiya, boş seyir); modellenmiş gibi gösterme.
+- Warmup desteği. Modellenmeyenleri not_modelled'da bırak (trafik, vardiya; değer girilmediyse arıza, kapatıldıysa boş seyir); modellenmiş gibi gösterme.
 - analytics: analyze_bottlenecks (hesaplanmış sayılarla sıralama), compare_results (KpiDelta, better yönü; savings yalnız project.cost varsa).
 - Testler: olay sırası, kapasite aşılmaz, kuyruk bekleme el hesabı, tekrarlanabilirlik, 1→2 operatör farkı, zaman ayrışımı toplamı = cycle time.
 
