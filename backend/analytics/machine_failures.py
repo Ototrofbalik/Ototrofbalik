@@ -82,7 +82,8 @@ def read_entries(layout: Layout, entries: dict[str, tuple[float | None, float | 
             continue
         if hours is None or minutes is None:
             raise ValueError(f'{w.name}: "{EVERY if hours is None else REPAIR}" boş. İki değeri birlikte girin ya da ikisini de boş bırakın.')
-        if hours * 60 < 1 or minutes <= 0:
-            raise ValueError(f"{w.name}: arıza aralığı en az 1 dakika, tamir süresi 0'dan büyük olmalı.")
-        out[w.id] = MachineFailure(mtbf_s=round(hours * 3600, 6), mttr_s=round(minutes * 60, 6))      # gidiş dönüşte aynı değer kalsın
+        try:
+            out[w.id] = MachineFailure(mtbf_s=hours * 3600, mttr_s=minutes * 60)
+        except ValueError as exc:
+            raise ValueError(f"{w.name}: arıza aralığı en az 1 dakika, tamir süresi 0'dan büyük olmalı.") from exc
     return out

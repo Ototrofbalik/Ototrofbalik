@@ -105,7 +105,8 @@ def main() -> None:
         ok, _ = state.guarded("Senaryo değiştirme", services.activate_layout_version, ctx.project.id, scenario_pick)
         if ok:
             st.rerun()
-    actions.run_primary_actions(ctx, run_sim, run_opt)
+    ctx.run_sim = run_sim and page == "Simulation"      # bu sayfada iki düğme de sayfadaki değerlerle çalıştırır
+    actions.run_primary_actions(ctx, run_sim and not ctx.run_sim, run_opt)
     if export:
         if state.generate_report(ctx.project.id, ["HTML", "PDF", "Excel", "PNG"]):  # type: ignore[union-attr]
             st.rerun()

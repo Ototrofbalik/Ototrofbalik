@@ -145,6 +145,14 @@ _HERO_CSS = f"""<style>
 </style>"""
 
 
+def _outdated_warning(sim, p, action: str) -> bool:
+    """Sonuç projedeki güncel arıza değerleriyle hesaplanmadıysa neyin yeniden çalıştırılacağını söyler."""
+    stale = sim is not None and outdated(sim, p)
+    if stale:
+        st.warning(f"{OUTDATED} {action} yeniden çalıştırın.")
+    return stale
+
+
 def _centered(text: str, css: str, tag: str = "p") -> str:
     return f'<{tag} class="{css}">{html.escape(text)}</{tag}>'
 
@@ -184,8 +192,7 @@ def dashboard(ctx: Ctx) -> None:
     if not val.valid:
         errors = sum(i.severity.value == "error" for i in val.issues)
         st.error(f"Layout geçersiz: {errors} hata. Ayrıntı için Layout Designer sayfasına bakın.")
-    if ctx.sim and outdated(ctx.sim, p):
-        st.warning(f"{OUTDATED} Simülasyonu yeniden çalıştırın.")
+    _outdated_warning(ctx.sim, p, "Simülasyonu")
     st.markdown(_hero_html(p.layout, bid), unsafe_allow_html=True)
     with st.container(horizontal=True, horizontal_alignment="center", key="hero_actions"):
         run_sim, run_opt = actions.render_primary_actions(ctx)
@@ -487,7 +494,7 @@ def simulation(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
     base = p.sim_config
-    with st.form("sim_form"):
+    with st.container(key="sim_settings"):      # st.form değil: formdaki değer üst çubuktaki Run Simulation'a ulaşmaz
         c = st.columns(4)
         dur = c[0].number_input("Süre (saat)", min_value=0.1, value=base.duration_s / 3600, key="sim_dur")
         warm = c[1].number_input("Isınma (saat)", min_value=0.0, value=base.warmup_s / 3600, key="sim_warm")
@@ -504,8 +511,8 @@ def simulation(ctx: Ctx) -> None:
         empty = st.checkbox("Boş seyri modelle", value=base.empty_travel, key="sim_empty",
                             help="Araç ve operatör yeni işe bulunduğu yerden boş gider.")
         entries = _failure_fields(p)
-        go_ = st.form_submit_button("Simülasyonu çalıştır")
-    if go_:
+        go_ = st.button("Simülasyonu çalıştır", key="sim_run")
+    if go_ or ctx.run_sim:
         failures = None
         try:
             failures = read_entries(p.layout, entries)
@@ -525,8 +532,7 @@ def simulation(ctx: Ctx) -> None:
     sim = ctx.sim
     assert sim is not None
     k = sim.kpis
-    if outdated(sim, p):
-        st.warning(f"{OUTDATED} Simülasyonu yeniden çalıştırın.")
+    _outdated_warning(sim, p, "Simülasyonu")
     _space(24)
     c = st.columns(4)
     c[0].metric("Verim (adet/saat)", f"{k.throughput_per_hour:.2f}")
@@ -594,6 +600,7 @@ def digital_twin(ctx: Ctx) -> None:
     labels = [s[0] for s in scenarios]
     pick = st.selectbox("Senaryo", labels, key="twin_scn") if len(labels) > 1 else labels[0]
     label, layout, sim = scenarios[labels.index(pick)]
+    _outdated_warning(sim, p, "Simülasyonu" if sim is ctx.sim else "Optimizasyonu")
     st.caption("Olay logunun yeniden oynatımıdır (yalnız replikasyon 0). Modellenmeyenler oynatıcıda belirtilir.")
     ok, html_doc = state.guarded("Digital Twin", lambda: render_twin_html(
         build_twin_data(layout, state.flow_bundle(p, layout)[0], sim, scenario_label=label.split(" — ")[0], products=p.products),
@@ -865,8 +872,12 @@ def _comparison_notes(cmp) -> None:
 
 
 def _scope_warning(ctx: Ctx, best) -> bool:
-    """Son optimizasyon ile son simülasyonun modeli farklıysa uyarır; True = karşılaştırılamaz."""
-    why = scope_mismatch(ctx.sim, best.sim) if ctx.sim and best and best.sim else None
+    """Son optimizasyon eski arıza değerleriyle koştuysa veya son simülasyondan farklı bir modelse uyarır; True = karşılaştırılamaz."""
+    if best is None or best.sim is None:
+        return False
+    if _outdated_warning(best.sim, ctx.project, "Optimizasyonu"):
+        return True
+    why = scope_mismatch(ctx.sim, best.sim) if ctx.sim else None
     if why:
         st.warning(f"Son optimizasyon ile son simülasyon karşılaştırılamaz: {why}. Aynı ayarla ikisini de yeniden çalıştırın.")
     return why is not None

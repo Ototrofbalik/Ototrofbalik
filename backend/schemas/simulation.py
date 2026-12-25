@@ -4,7 +4,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .common import Strict, VehicleType
 from .flow import Route
@@ -46,6 +46,12 @@ class MachineFailure(Strict):
     """Bir makinenin arızası; iki değer de zorunludur (yarım girişle hesap yapılmaz). Model: docs/machine_breakdowns.md"""
     mtbf_s: float = Field(ge=60, allow_inf_nan=False)   # iki arıza arasında ortalama ÇALIŞMA süresi (boş bekleme sayılmaz)
     mttr_s: float = Field(gt=0, allow_inf_nan=False)    # bozulmadan yeniden çalışmaya hazır olana kadar ortalama süre
+
+    @field_validator("mtbf_s", "mttr_s")
+    @classmethod
+    def _to_microseconds(cls, s: float) -> float:
+        """Saat/dakika girişi her yoldan (ekran, API, asistan) aynı sayıyı saklasın: 1,1 * 3600 = 3960,0000000000005."""
+        return max(round(s, 6), 1e-6)
 
 
 class SimConfig(Strict):

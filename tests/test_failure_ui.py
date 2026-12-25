@@ -103,6 +103,23 @@ def test_half_entered_value_is_named_and_nothing_is_saved_or_run(sim_page, hours
     assert _project().sim_config.failures == {} and services.list_simulation_runs(PID) == []
 
 
+@pytest.mark.parametrize("button", [{"label": RUN}, {"key": "top_sim"}], ids=["sayfadaki", "üst çubuktaki"])
+def test_both_run_buttons_use_the_values_on_the_page(sim_page, button):
+    """Değerleri yazıp üstteki mavi düğmeye basan da onlarla çalıştırır; ekranda duran değer sessizce atlanmaz."""
+    fields = [n for n in sim_page.number_input if n.key.startswith(("sim_", "mf_"))]
+    assert len(fields) > 8 and all(not n.proto.form_id for n in fields)       # formdaki alan yalnız formun düğmesiyle gönderilir
+    _field(sim_page, EVERY).set_value(2.0)
+    ui._click(sim_page, **button)
+    assert "tamir kaç dakika sürer" in " ".join(e.value for e in sim_page.error)
+    assert services.list_simulation_runs(PID) == [] and _project().sim_config.failures == {}
+    _field(sim_page, REPAIR).set_value(30.0)
+    sim_page.number_input(key="sim_seed").set_value(7)
+    ui._click(sim_page, **button)
+    sim = services.get_latest_sim(PID)
+    assert _project().sim_config.failures == sim.config.failures == {"drill": DRILL} and sim.seed == 7
+    assert len(services.list_simulation_runs(PID)) == 1 and _project().sim_config.seed == 42      # seed yalnız o koşunun
+
+
 def test_zero_repair_time_is_refused(sim_page):
     _enter(sim_page, 2.0, 0.0)
     assert len(sim_page.error) == 1 and "Drilling" in sim_page.error[0].value and "0'dan büyük" in sim_page.error[0].value
@@ -145,7 +162,7 @@ def test_results_of_old_values_are_marked(app):
     app.run()
     assert stale in " ".join(w.value for w in app.warning)
     assert describe(_project().layout, {"drill": DRILL}) in ui._text(app)                      # form hangi değerlerle koşacağını söyler
-    for page in ("Dashboard", "Simulation"):
+    for page in ("Dashboard", "Digital Twin", "Simulation"):
         ui._page(app, page)
         assert stale in " ".join(w.value for w in app.warning), page
     ui._click(app, label=RUN)
@@ -156,14 +173,36 @@ def test_scenario_page_says_that_machines_never_break(app):
     assert "Makineler hiç bozulmaz kabul edilir" in ui._text(app)
 
 
-def test_optimization_with_other_failure_values_is_not_compared(app):
-    services.run_optimization_for(PID, OptimizationConfig(iterations=30, seed=1))
-    services.save_failures(PID, {"drill": DRILL})
+def test_the_result_that_must_be_rerun_is_named(app):
+    """Eski değerlerle kalan hangisiyse o söylenir: önce ikisi de eski, sonra yalnız optimizasyon, en son yalnız simülasyon."""
+    def warnings() -> list[str]:
+        """Sayfanın uyarıları; alttaki karşılaştırma tablosunun kendi notu ("model değişikliğini de içerir") ayrıdır."""
+        return [w.value for w in app.warning if "arıza" in w.value and "model değişikliğini" not in w.value]
+
+    def warned(page: str) -> list[str]:
+        ui._page(app, page)
+        return warnings()
+
+    opt = OptimizationConfig(iterations=30, seed=1)
     services.run_simulation_for(PID)
-    ui._page(app, "Optimization")
-    assert any("makine arızası değerleri farklı" in w.value for w in app.warning)
-    ui._page(app, "Scenario Comparison")
-    assert any("makine arızası değerleri farklı" in w.value for w in app.warning)
+    services.run_optimization_for(PID, opt)
+    assert warned("Optimization") == [] and warned("Digital Twin") == []
+    services.save_failures(PID, {"drill": DRILL})
+    old = "Makine arıza değerleri değişti; bu sonuç eski değerlerle hesaplandı. {} yeniden çalıştırın."
+    assert warned("Optimization") == [old.format("Optimizasyonu")]
+    assert warned("Digital Twin") == [old.format("Simülasyonu")]
+    services.run_simulation_for(PID)
+    assert warned("Optimization") == [old.format("Optimizasyonu")]
+    assert old.format("Optimizasyonu") in warned("Scenario Comparison")
+    assert warned("Digital Twin") == []
+    pick = app.selectbox(key="twin_scn")
+    pick.set_value(pick.options[1]).run()
+    assert warnings() == [old.format("Optimizasyonu")]
+    services.save_failures(PID, {})
+    services.run_optimization_for(PID, opt)
+    assert warned("Simulation") == [old.format("Simülasyonu")]
+    [only] = warned("Optimization")
+    assert "karşılaştırılamaz: koşuların makine arızası değerleri farklı" in only
 
 
 def test_dashboard_twin_and_event_log_show_breakdowns(app):

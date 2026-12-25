@@ -8,6 +8,7 @@ from sqlalchemy import text
 from backend import services
 from backend.agent.tool_executor import ToolExecutor
 from backend.agent.tool_registry import ToolContext
+from backend.analytics.machine_failures import read_entries, to_entry
 from backend.database import configure_database
 from backend.database.session import session_scope
 from backend.schemas import MachineFailure, OptimizationConfig, ScenarioExperimentConfig, ToolStatus
@@ -166,6 +167,23 @@ def test_assistant_runs_use_the_projects_current_values(ex, db):
     r = ex.execute("t", "run_resource_scenarios", {"replications": 2, "scenarios": [{"station_id": "drill", "machine_delta": 1}]})
     assert any("Makine arızaları" in n for n in r.data["notes"])
     assert services.get_latest_scenario_experiment(db.id)[1].baseline.sim.config.failures == DRILL
+
+
+@pytest.mark.parametrize(("hours", "minutes"), [(1.1, 4.1), (8.2, 0.7), (40, 45), (16.4, 12.3)])
+def test_the_same_value_is_stored_whichever_way_it_is_entered(ex, db, hours, minutes):
+    """1,1 * 3600 = 3960,0000000000005. Kayıt bu farkı taşırsa formu değiştirmeden çalıştırmak eski sonuçları "eski değerlerle" gösterir."""
+    layout = db.layout
+    typed = read_entries(layout, {"cut": (hours, minutes)})
+    through_api = MachineFailure.model_validate_json(f'{{"mtbf_s": {hours * 3600!r}, "mttr_s": {minutes * 60!r}}}')
+    r = ex.execute("t", "update_workstation", {"station_id": "cut", "mtbf_hours": hours, "mttr_minutes": minutes})
+    ex.approve_change(r.pending_change_id)
+    assert stored(db.id) == typed == {"cut": through_api}
+    assert read_entries(layout, {i: to_entry(f) for i, f in stored(db.id).items()}) == stored(db.id)
+
+
+def test_a_tiny_repair_time_never_becomes_an_unreadable_zero():
+    f = MachineFailure(mtbf_s=HOUR, mttr_s=1e-9)
+    assert 0 < f.mttr_s < 1e-5 and MachineFailure.model_validate(f.model_dump()) == f     # 0 saklansaydı proje bir daha açılamazdı
 
 
 def test_system_prompt_forbids_guessing_failure_values():

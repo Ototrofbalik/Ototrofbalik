@@ -40,6 +40,7 @@ class Ctx:
     layout_versions: list[dict[str, Any]] = field(default_factory=list)
     sim: SimResult | None = None
     opt: tuple[int, OptimizationResult] | None = None
+    run_sim: bool = False         # Simulation sayfasındayken üst çubuktaki Run Simulation tıklandı: koşuyu sayfa başlatır
 
 
 def load_ctx() -> Ctx:
