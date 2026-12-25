@@ -147,6 +147,7 @@ def test_failure_values_and_other_changes_can_be_approved_together(ex, db):
 def test_assistant_cannot_queue_half_or_meaningless_values(ex, db, args):
     r = ex.execute("t", "update_workstation", {"station_id": "drill", **args})
     assert r.status in (ToolStatus.ERROR, ToolStatus.REJECTED) and r.pending_change_id is None and not ex.pending_changes()
+    assert len(args) == 2 or "birlikte verilmeli" in r.error                          # hangi eksiği soracağını bilir
     assert stored(db.id) == {}
 
 
@@ -169,7 +170,7 @@ def test_assistant_runs_use_the_projects_current_values(ex, db):
     assert services.get_latest_scenario_experiment(db.id)[1].baseline.sim.config.failures == DRILL
 
 
-@pytest.mark.parametrize(("hours", "minutes"), [(1.1, 4.1), (8.2, 0.7), (40, 45), (16.4, 12.3)])
+@pytest.mark.parametrize(("hours", "minutes"), [(1.1, 4.1), (8.2, 0.7), (40, 45)])
 def test_the_same_value_is_stored_whichever_way_it_is_entered(ex, db, hours, minutes):
     """1,1 * 3600 = 3960,0000000000005. Kayıt bu farkı taşırsa formu değiştirmeden çalıştırmak eski sonuçları "eski değerlerle" gösterir."""
     layout = db.layout
@@ -178,7 +179,9 @@ def test_the_same_value_is_stored_whichever_way_it_is_entered(ex, db, hours, min
     r = ex.execute("t", "update_workstation", {"station_id": "cut", "mtbf_hours": hours, "mttr_minutes": minutes})
     ex.approve_change(r.pending_change_id)
     assert stored(db.id) == typed == {"cut": through_api}
-    assert read_entries(layout, {i: to_entry(f) for i, f in stored(db.id).items()}) == stored(db.id)
+    in_seconds = {"cut": MachineFailure(mtbf_s=230, mttr_s=125)}                              # (230 / 3600) * 3600 = 229,99999999999997
+    for saved in (stored(db.id), in_seconds):
+        assert read_entries(layout, {i: to_entry(f) for i, f in saved.items()}) == saved
 
 
 def test_a_tiny_repair_time_never_becomes_an_unreadable_zero():

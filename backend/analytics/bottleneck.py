@@ -12,7 +12,7 @@ from backend.schemas import (
     SimResult,
 )
 
-MIN_BOTTLENECK_UTIL = 0.05   # bunun altında hiçbir istasyon darboğaz ilan edilmez
+MIN_BOTTLENECK_UTIL = 0.05   # çalışma + arıza payı bunun altındaysa hiçbir istasyon darboğaz ilan edilmez
 SATURATED_UTIL = 0.85
 W_UTIL, W_WAIT, W_QLEN = 0.5, 0.3, 0.2
 
@@ -29,26 +29,26 @@ def analyze_bottlenecks(result: SimResult) -> dict:
     """Utilization + kuyruk bekleme + max kuyruk üzerinden sıralı darboğaz listesi (hesaplanmış sayılarla).
 
     Skor = 0.5*(utilization + down_share) + 0.3*(avg_queue_wait / max avg_queue_wait) + 0.2*(max_queue_len / max max_queue_len).
-    Arızada geçen süre de kullanılamayan kapasitedir; arıza modellenmediyse 0'dır.
+    Arızada geçen süre de kullanılamayan kapasitedir; arıza modellenmediyse 0'dır. Arızalanan ve boş kapasitesi kalmayan
+    istasyon bekleme puanını tam alır: ortalama yalnız işlenmeye başlayan partileri sayar, bozuk makinenin önünde hâlâ
+    bekleyenleri görmez.
     """
     sts = result.stations
     max_wait = max((s.avg_queue_wait_s for s in sts), default=0.0)
     max_q = max((s.max_queue_len for s in sts), default=0)
     ranking = []
     for s in sts:
-        score = (
-            W_UTIL * (s.utilization + s.down_share)
-            + W_WAIT * (s.avg_queue_wait_s / max_wait if max_wait > 0 else 0.0)
-            + W_QLEN * (s.max_queue_len / max_q if max_q > 0 else 0.0)
-        )
+        taken = s.utilization + s.down_share
+        wait = 1.0 if s.down_share and taken >= SATURATED_UTIL else s.avg_queue_wait_s / max_wait if max_wait > 0 else 0.0
+        score = W_UTIL * taken + W_WAIT * wait + W_QLEN * (s.max_queue_len / max_q if max_q > 0 else 0.0)
         ranking.append({
             "station_id": s.station_id, "score": score, "utilization": s.utilization,
             "down_share": s.down_share, "avg_queue_wait_s": s.avg_queue_wait_s, "max_queue_len": s.max_queue_len,
-            "processed": s.processed, "saturated": s.utilization + s.down_share >= SATURATED_UTIL,
+            "processed": s.processed, "saturated": taken >= SATURATED_UTIL,
         })
     ranking.sort(key=lambda r: (-r["score"], -r["utilization"], r["station_id"]))
     top = ranking[0] if ranking else None
-    bid = top["station_id"] if top and top["utilization"] >= MIN_BOTTLENECK_UTIL else None
+    bid = top["station_id"] if top and top["utilization"] + top["down_share"] >= MIN_BOTTLENECK_UTIL else None
     for i, r in enumerate(ranking, 1):
         r["rank"] = i
     resource_constraints = [

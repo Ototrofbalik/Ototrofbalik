@@ -144,7 +144,7 @@ def test_only_the_measured_window_counts(plan):
 # ------------------------------------------------------------------ rastgele arızalar
 def test_long_run_matches_theory():
     """Hiç boş kalmayan makine: çalışma payı MTBF/(MTBF+MTTR). Arıza aralığı çalışma süresi üzerinden, tamir süresi de üsteldir."""
-    p = line([ws("A", 5, HOUR)], [("A", FK)], rate=2, duration_s=15_000 * HOUR,
+    p = line([ws("A", 5, 0.7 * HOUR, setup_time_s=0.3 * HOUR)], [("A", FK)], rate=2, duration_s=15_000 * HOUR,
              failures={"A": MachineFailure(mtbf_s=4 * HOUR, mttr_s=HOUR)})
     p = p.model_copy(update={"products": [p.products[0].model_copy(update={"max_wip": 2})]})
     r = sim(p)
@@ -203,18 +203,32 @@ def test_the_same_part_meets_the_same_failure_in_every_scenario():
     swapped = {"cut": lay.station("asm"), "asm": lay.station("cut")}
     moved = [w.model_copy(update={"x": swapped[w.id].x, "y": swapped[w.id].y}) if w.id in swapped else w for w in lay.workstations]
     twice = [w.model_copy(update={"capacity": 2}) if w.id == "cut" else w for w in lay.workstations]
-    others = [run_simulation(p, compute_routes(lay, derive_flow_edges(p)), more_operators)]
+    more_values = demo(**p.sim_config.failures, drill=MachineFailure(mtbf_s=1500, mttr_s=700))
+    others = [run_simulation(p, compute_routes(lay, derive_flow_edges(p)), more_operators),
+              sim(more_values, processing_variability="triangular")]
     for stations in (moved, twice):
         q = p.model_copy(update={"layout": lay.model_copy(update={"workstations": stations})})
         others.append(sim(q, processing_variability="triangular"))
     assert sum(len(v) for v in base.values()) >= 8
     for other in map(faults, others):
-        common = base.keys() & other.keys()
+        common = {k for k in base.keys() & other.keys() if k[1] != "drill"}          # Drilling'e değer girmek ötekileri değiştirmez
         assert len(common) > 100
         for k in common:
             assert len(base[k]) == len(other[k])
             for x, y in zip(base[k], other[k], strict=True):
                 assert x == pytest.approx(y)
+
+
+def test_rejected_arrivals_do_not_change_who_meets_a_failure():
+    """Kaynak artınca daha az varış reddedilir; kabul edilen aynı parti yine aynı arızayı yaşar."""
+    p = demo(cut=MachineFailure(mtbf_s=1200, mttr_s=600))
+    p = p.model_copy(update={"products": [p.products[0].model_copy(update={"max_wip": 6})]})
+    more = [r.model_copy(update={"count": r.count + 1}) for r in p.sim_config.resources]
+    few, many = faults(sim(p)), faults(sim(p, resources=more))
+    common = few.keys() & many.keys()
+    assert few.keys() != many.keys() and len(common) > 60 and sum(len(few[k]) for k in common) >= 5
+    for k in common:
+        assert [pytest.approx(x) for x in few[k]] == many[k]
 
 
 def test_shorter_repairs_keep_the_same_failures():
@@ -346,3 +360,39 @@ def test_bottleneck_counts_the_time_a_machine_is_down(plan):
     assert sum(bn["time_breakdown_s"].values()) == pytest.approx(r.kpis.avg_cycle_time_s)
     clean = analyze_bottlenecks(sim(p, failures={}))
     assert "repair_wait_s" not in clean["time_breakdown_s"] and "arıza" not in " ".join(clean["findings"])
+
+
+def test_downtime_counts_like_work_in_the_bottleneck_score():
+    """Bekleme ve kuyruk eşitken: B daha çok çalışır, A çalıştığı ve bozuk durduğu süreyle birlikte daha doludur."""
+    r = sim(demo(cut=ANY))
+    base = {"avg_queue_wait_s": 60.0, "max_queue_len": 2}
+    a = r.stations[0].model_copy(update={**base, "utilization": 0.3, "down_share": 0.4})
+    b = r.stations[1].model_copy(update={**base, "utilization": 0.5, "down_share": 0.0})
+    [first, second] = analyze_bottlenecks(r.model_copy(update={"stations": [b, a]}))["ranking"]
+    assert first["station_id"] == a.station_id and not first["saturated"]
+    assert first["score"] - second["score"] == pytest.approx(0.5 * (0.7 - 0.5))
+
+
+def test_a_breakdown_that_stops_the_line_is_the_bottleneck(plan):
+    """Drilling 10. partide bozulur ve vardiya boyunca düzelmez. Önünde bekleyenler hiç işlenmediği için ortalama kuyruk
+    beklemesine girmez; öteki istasyonların beklemesi daha uzun görünse de darboğaz odur."""
+    plan[10, 2] = [(60, 20 * HOUR)]
+    r = sim(demo(drill=ANY))
+    drill, cut = station(r, "drill"), station(r, "cut")
+    assert drill.down_share > 0.8 and drill.avg_queue_wait_s < cut.avg_queue_wait_s and drill.max_queue_len > 3 * cut.max_queue_len
+    assert r.bottleneck_station_id == "drill"
+    ranking = analyze_bottlenecks(r)["ranking"]
+    assert [x["score"] for x in ranking] == sorted((x["score"] for x in ranking), reverse=True)         # tablo puana göre sıralı kalır
+
+
+def test_a_machine_that_is_almost_always_broken_is_the_bottleneck(plan):
+    """Zamanının %5'inden az çalışan istasyon normalde darboğaz sayılmaz; hattı durduran bozuk makine ise sayılır."""
+    plan.update({(n, 0): [(10, 6 * HOUR)] for n in range(1, 40)})
+    p = line([ws("A", 5, 100), ws("B", 35, 150)], [("A", FK), ("B", FK)], rate=6, duration_s=8 * HOUR,
+             resources=[ResourceConfig(vehicle=FK, count=2, speed_mps=50.0, load_time_s=0, unload_time_s=0)], failures={"A": ANY})
+    r = sim(p)
+    a = station(r, "A")
+    assert a.utilization < 0.05 and a.down_share > 0.9
+    assert r.bottleneck_station_id == "A" and analyze_bottlenecks(r)["findings"][0].startswith("Darboğaz adayı: A (")
+    idle = r.model_copy(update={"stations": [s.model_copy(update={"utilization": 0.02, "down_share": 0.0}) for s in r.stations]})
+    assert analyze_bottlenecks(idle)["bottleneck_station_id"] is None                     # yalnız boş duran hat için kural aynı

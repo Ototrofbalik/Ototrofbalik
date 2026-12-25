@@ -20,7 +20,7 @@ from backend.schemas import (
     VehicleType,
 )
 from backend.simulation.engine import run_simulation
-from backend.simulation.experiments import make_scenario, run_scenario_experiment
+from backend.simulation.experiments import _machine_on_top, make_scenario, run_scenario_experiment
 from tests.test_empty_travel import sim
 
 OP = VehicleType.OPERATOR
@@ -42,7 +42,8 @@ def experiment(p, combos, reps=8):
 
 @pytest.fixture(scope="module")
 def exp():
-    return experiment(project(cut=OFTEN, drill=OFTEN), [({OP: 1}, {}), ({}, {"drill": 1}), ({OP: 1}, {"drill": 1})])
+    return experiment(project(cut=OFTEN, drill=OFTEN), [({OP: 1}, {}), ({}, {"drill": 1}), ({OP: 1}, {"drill": 1}), ({OP: 2}, {}),
+                                                        ({OP: 1}, {"pack": 1})])
 
 
 # ------------------------------------------------------------------ senaryo deneyi
@@ -80,6 +81,10 @@ def test_finding_gives_the_machine_its_own_contribution(exp):
     assert "+1 makine (Drilling)" in line
     for x in (mean(d), mean(d) - half, mean(d) + half):
         assert f"{x:+.2f}".replace(".", ",") in line
+    assert "+1 operatör varken +1 makine (Packaging) verime anlamlı ek katkı sağlamıyor." in exp.findings
+    one, _, both, two, _ = exp.outcomes
+    assert _machine_on_top({"drill": "Drilling"}, [two, one, both]) == [line]                  # daha verimli başka senaryo değil, aynı ekleme
+    assert _machine_on_top({}, [two, both]) == []
 
 
 def test_long_intervals_without_any_failure_are_said_so():
