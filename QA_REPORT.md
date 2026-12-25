@@ -165,3 +165,45 @@ Son koşu (25 Aralık 2026): `ruff check .` temiz; 39 dosyada 626 testin hepsi g
 Tarayıcı kontrolü: 1440 px'te demo, simülasyon, optimizasyon, senaryolar ve maliyet formu baştan sona; kaydedilen değerler sayfa yenilenince durur, silinen alan "girilmedi" olur. 390 px'te aynı bölüm açıldı. JS hatası ve yatay taşma yok.
 Önceki sürümle (e88d36b) oluşturulan veritabanı yeni kodda açıldı: eski deney için maliyet yerine "senaryoları yeniden çalıştırın" yazar, yeniden çalıştırınca form gelir.
 Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).
+
+## Dalga 7 — makine arızaları
+Demo sonucu **örnek arıza değerleriyle** (denetim için yazıldı, gerçek makineye ait değildir: Cutting ve Drilling 4 çalışma saatinde bir bozulur,
+tamir 60 dakika; 20 tekrar, seed 42–61, işlem süreleri ±%20):
+
+| Senaryo | Arızasız: verim farkı (adet/saat) [%95 aralık] | Arızalı: verim farkı [%95 aralık] |
+|---|---|---|
+| Mevcut durum (verim) | 6.19 | 5.79 |
+| +1 operatör | +3.66 [3.35, 3.98] | +2.21 [1.56, 2.85] |
+| +1 makine (Drilling) | -0.09 [-0.18, 0.00], belirsiz | +0.19 [-0.20, 0.57], belirsiz |
+| +1 operatör, +1 makine | +4.07 [3.67, 4.47] | +3.52 [2.96, 4.09] |
+| Operatör varken makinenin ek katkısı | +0.41 [0.26, 0.55] | +1.32 [0.79, 1.84] |
+
+Arıza hesaba katılınca operatörün üstüne eklenen makinenin değeri bu örnekte yaklaşık üç katına çıkıyor. Makine tek başına iki durumda da işe yaramıyor, çünkü kısıt operatörde.
+Tek koşu yanıltabilir: seed 42 ile arızalı koşu 5.75, arızasız koşu 5.25 adet/saat verir; 20 tekrarın ortalaması tersini söyler. Ekran ve rapor bunu yazar.
+
+| Kontrol | Kanıt |
+|---|---|
+| Duran iş, iki arıza, hazırlıkta arıza, operatörün tamirde başka işe gitmesi ve geri yürümesi, iki makineli istasyon, ısınma penceresi: elle hesaplanan olay zamanları | `tests/test_machine_failures.py` |
+| Hiç boş kalmayan makinenin çalışma payı MTBF/(MTBF+MTTR); arıza aralığı ve tamir süresi üstel | `tests/test_machine_failures.py` |
+| Aynı parti her kaynak ve yerleşim senaryosunda aynı arızayı yaşar | `tests/test_machine_failures.py` |
+| Yukarıdaki tablo deney kodu kullanılmadan yeniden hesaplandı: senaryolar elle kuruldu, her seed ayrı koştu, aralık SciPy `ttest_rel` | En büyük fark 4e-16 (tek seferlik deneme) |
+| Girilen ortalamalar gerçekleşiyor: 300 vardiyanın olay logundan arıza aralığı 4.15 ve 3.76 saat (%95: 3.77–4.59 ve 3.42–4.13), tamir 59 dakika (55–64) | Tek seferlik deneme |
+| Değer girilmeyen projede sonuç önceki sürümle (3aaa5a3) aynı | 341.842 sayı karşılaştırıldı, hepsi birebir (tek seferlik deneme); `tests/test_machine_failures.py` |
+| Darboğaz puanı, makine eklemenin en çok kazandırdığı istasyonu gösterir: operatörü bol 14 düzen (biri arızasız), 12 tekrar | 13'ünde aynı istasyon, birinde iki istasyon 0.03 adet/saat farkla başa baş (tek seferlik deneme) |
+| Saatlik haritalar ve dijital ikiz, istasyon istatistikleriyle aynı payı verir; bozuk makine oynatıcıda görünür | `tests/test_failure_playback.py` |
+| Yarım girilen değer kaydedilmez, silinen değer kalkar, başka yerden kaydedilen değerin üstüne yazılmaz; eski değerli sonuçta hangi hesabın yenileneceği yazar | `tests/test_failure_ui.py` |
+| API ve asistan: bilinmeyen istasyon ve yarım değer reddedilir, asistanın önerisi onaysız kaydedilmez | `tests/test_failure_services.py` |
+| Rapor ve Excel koşunun kendi değerlerini yazar; girilmeyen istasyonda sayı yerine "—" | `tests/test_failure_report.py` |
+| Testlerin hatayı yakaladığı | Bilerek konan 85 hatanın 9'u ilk denemede kaçtı; testler genişletildi, şimdi 85'i de yakalanıyor (tek seferlik deneme) |
+
+Bu sırada bulunan ve düzeltilen hatalar:
+- Simulation sayfasında değerleri yazıp üst çubuktaki "Run Simulation" düğmesine basınca koşu yazılanları kullanmıyordu; değerler ekranda kaldığı için fark edilmiyordu. Sayfadaki süre, seed ve kaynak alanlarında da aynı sorun vardı. Artık iki düğme de sayfadaki değerlerle çalışır.
+- Makine vardiyanın çoğunda bozukken darboğaz başka istasyon görünüyor ya da "belirgin bir darboğaz yok" yazıyordu. Önünde hâlâ bekleyen partiler ortalama beklemeye girmediği için puanı düşük kalıyordu.
+- Değerler değişince Digital Twin ve Optimization sayfaları, KPI tablosu, rapor özeti ve asistan eski sonucu uyarısız veriyordu. Artık hepsi söylüyor; Reports sayfası da hangi sonuçların eski olduğunu rapor üretilmeden yazıyor.
+- 1,1 saat gibi bir değer ekrandan ve asistandan girilince saklanan sayılar milyarda birin altında farklı çıkabiliyor, sonuç boşuna "eski değerlerle hesaplandı" diye işaretlenebiliyordu.
+
+Kapsam dışı ve sınırlar: `docs/machine_breakdowns.md`.
+
+Son koşu (25 Aralık 2026): `ruff check .` temiz; 46 dosyada 739 testin 738'i geçti (4 paralel süreç). Atlanan tek test `tests/manual/test_gemini_live.py`; gerçek Gemini anahtarı ister.
+Tarayıcı kontrolü: 1440 px'te demo, simülasyon, optimizasyon, arıza formu (yarım, dolu, silinmiş), senaryolar, dijital ikiz ve rapor üretimi baştan sona; 390 px'te rapor üretimi hariç aynı yol. Kaydedilen değerler sayfa yenilenince durur. JS hatası ve yatay taşma yok.
+Önceki sürümle (3aaa5a3) oluşturulan veritabanı yeni kodda açıldı: 11 sayfada hata yok, eski sonuçlar "arıza modellenmedi" diye okunur. Değer girilip simülasyon çalıştırılınca eski senaryo sonucu yeniden çalıştırılması gerektiğini yazar.
