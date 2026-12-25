@@ -42,6 +42,12 @@ class CostConfig(Strict):
         return self
 
 
+class MachineFailure(Strict):
+    """Bir makinenin arızası; iki değer de zorunludur (yarım girişle hesap yapılmaz). Model: docs/machine_breakdowns.md"""
+    mtbf_s: float = Field(ge=60, allow_inf_nan=False)   # iki arıza arasında ortalama ÇALIŞMA süresi (boş bekleme sayılmaz)
+    mttr_s: float = Field(gt=0, allow_inf_nan=False)    # bozulmadan yeniden çalışmaya hazır olana kadar ortalama süre
+
+
 class SimConfig(Strict):
     duration_s: float = Field(default=8 * 3600, gt=0)
     warmup_s: float = Field(default=0.0, ge=0)
@@ -51,6 +57,7 @@ class SimConfig(Strict):
     arrival: str = "poisson"       # poisson | deterministic
     processing_variability: str = "deterministic"   # deterministic | triangular(±%20)
     empty_travel: bool = True      # araç/operatör bir sonraki işe boş gider (koridor rotası); False = anında belirir
+    failures: dict[str, MachineFailure] = Field(default_factory=dict)   # istasyon kimliği -> makine başına; yoksa hiç bozulmaz
 
 
 class EventType(StrEnum):
@@ -58,6 +65,9 @@ class EventType(StrEnum):
     QUEUE_ENTERED = "queue_entered"
     PROCESS_STARTED = "process_started"
     PROCESS_FINISHED = "process_finished"
+    MACHINE_FAILED = "machine_failed"                   # parti makinede kalır, operatör (resource_id) ayrılır
+    MACHINE_REPAIRED = "machine_repaired"
+    PROCESS_RESUMED = "process_resumed"                 # iş kaldığı yerden sürer (operatör gerekiyorsa geldikten sonra)
     TRANSPORT_REQUESTED = "transport_requested"
     EMPTY_TRAVEL_STARTED = "empty_travel_started"       # station_id dolu => işlem için yürüyüş; boş => yük almaya gidiş
     EMPTY_TRAVEL_COMPLETED = "empty_travel_completed"
@@ -82,12 +92,14 @@ class EventRecord(Strict):
 
 class StationStats(Strict):
     station_id: str
-    utilization: float            # 0..1, busy / (capacity*T)
+    utilization: float            # 0..1, busy / (capacity*T); tamir süresi dahil değil
     avg_queue_wait_s: float
     max_queue_len: int
     processed: int
     avg_process_s: float
     avg_setup_s: float
+    failures: float = 0.0         # pencerede başlayan arıza sayısı; replikasyonlarda ortalama (yuvarlanmaz)
+    down_share: float = 0.0       # 0..1, arızada geçen süre / (capacity*T)
 
 
 class ResourceStats(Strict):
@@ -118,6 +130,7 @@ class SimKPIs(Strict):
     avg_resource_wait_s: float              # boşta araç/operatör bekleme (yolda geçen süre hariç)
     avg_empty_wait_s: float = 0.0           # tahsis edilen aracın/operatörün boş gelişini bekleme
     avg_queue_s: float
+    avg_repair_wait_s: float = 0.0          # parti makinedeyken tamiri bekleme (arıza modellenmediyse 0)
 
 
 class CI(Strict):

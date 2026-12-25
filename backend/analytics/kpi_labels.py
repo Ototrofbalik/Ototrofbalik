@@ -22,6 +22,7 @@ KPI_LABELS: dict[str, str] = {
     "avg_resource_wait_s": "Ürün başına kaynak bekleme",
     "avg_empty_wait_s": "Ürün başına aracın boş gelişini bekleme",
     "avg_queue_s": "Ürün başına kuyruk süresi",
+    "avg_repair_wait_s": "Ürün başına tamir bekleme",
     "flow.total_distance_m_per_hour": "Taşıma mesafesi (akış)",
     "flow.distance_per_unit_m": "Ürün başına taşıma mesafesi",
     "flow.operator_walking_m_per_hour": "Operatör yürüyüşü",

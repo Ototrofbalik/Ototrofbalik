@@ -94,7 +94,7 @@ ALLOWED_NEXT = {
 def test_event_sequence_valid_and_all_types_present():
     proj = build_demo_project()
     res = run_simulation(proj, manhattan_routes(proj))
-    assert {e.type for e in res.events} == set(EventType)
+    assert {e.type for e in res.events} == set(EventType) - {ET.MACHINE_FAILED, ET.MACHINE_REPAIRED, ET.PROCESS_RESUMED}   # demoda arıza yok
     for evs in entity_events(res).values():
         prev = None
         t_prev = -1.0

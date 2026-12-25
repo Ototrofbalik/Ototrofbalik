@@ -9,29 +9,34 @@ Model özeti (ayrıntı: docs/simulation_methodology.md):
 - Boş seyir (`SimConfig.empty_travel`): araç/operatör son bulunduğu istasyondan yeni işe `EmptyRouter` rotasıyla boş gider;
   bu sürede tahsislidir (doluluğa girer), parti `empty_wait_s` olarak bekler. Boşta birden çok kaynak varsa işe en yakın
   olanı gider (eşitlikte en uzun süredir boşta olan); kaynak bekleyen işler geliş sırasıyla (FIFO) karşılanır.
-- CRN: her ürün için ayrı varış ve ayrı işlem-süresi `numpy.random.Generator` (SeedSequence([seed, akış, ürün])).
+- Makine arızası (`SimConfig.failures`, docs/machine_breakdowns.md): makine çalışırken bozulur, parti makinede kalır, operatör
+  tamir boyunca başka işe gidebilir, iş kaldığı yerden sürer.
+- CRN: her ürün için ayrı varış, işlem-süresi ve arıza `numpy.random.Generator` akışı (SeedSequence([seed, akış, ürün, ...])).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import inf, sqrt
+from math import inf, log1p, sqrt
 
 import numpy as np
 import simpy
 from scipy import stats as sp_stats
 
 from backend.analytics.bottleneck import analyze_bottlenecks
+from backend.analytics.machine_failures import LEFT_OUT, NOT_MODELLED, describe, in_layout
 from backend.routing.engine import EmptyRouter
 from backend.schemas import (
     CI,
     EventRecord,
     EventType,
+    MachineFailure,
     Product,
     Project,
     ResourceConfig,
     ResourceStats,
     Route,
     RouteSet,
+    RouteStep,
     SimConfig,
     SimKPIs,
     SimResult,
@@ -80,12 +85,27 @@ def _overlap(a: float, b: float, w0: float, w1: float) -> float:
     return max(0.0, min(b, w1) - max(a, w0))
 
 
+def _draw_failures(key: list[int], u: float, work_s: float, f: MachineFailure) -> list[tuple[float, float]]:
+    """Bir işin arızaları: [(o ana kadar çalışılan süre, tamir süresi)]. `u` (0-1) ilk arızanın zamanını verir; ayrıntı akışı
+    yalnız arıza varsa kurulur. Üstel dağılım belleksizdir: işleri tek tek çekmek, makine başına çalışma sayacı tutmakla aynıdır."""
+    at = -log1p(-u) * f.mtbf_s
+    if at >= work_s:
+        return []
+    rng = np.random.default_rng(np.random.SeedSequence(key))
+    out = []
+    while at < work_s:
+        out.append((at, float(rng.exponential()) * f.mttr_s))
+        at += float(rng.exponential()) * f.mtbf_s
+    return out
+
+
 @dataclass
 class _Entity:
     id: str
     product: Product
     created: float
     mults: list[float]
+    failures: list[list[tuple[float, float]]]     # adım başına arızalar
     queue_s: float = 0.0
     resource_wait_s: float = 0.0
     empty_wait_s: float = 0.0
@@ -93,6 +113,7 @@ class _Entity:
     setup_s: float = 0.0
     transport_s: float = 0.0
     loadunload_s: float = 0.0
+    repair_s: float = 0.0
     completed: float | None = None
 
 
@@ -102,6 +123,8 @@ class _Station:
     res: simpy.Resource
     admit: simpy.Resource | None
     busy: _Level
+    down: _Level                                  # tamirdeki makine sayısı
+    failures: int = 0
     visit_waits: list[float] = field(default_factory=list)
     max_q: int = 0
     processed: int = 0
@@ -200,7 +223,7 @@ class _Replication:
             if w.queue_capacity is not None:
                 admit = simpy.Resource(self.env, capacity=w.capacity + w.queue_capacity)
             self.stations[w.id] = _Station(w, simpy.Resource(self.env, capacity=w.capacity), admit,
-                                           _Level(self.w0, self.w1))
+                                           _Level(self.w0, self.w1), _Level(self.w0, self.w1))
         self.pools: dict[VehicleType, _Pool] = {}
         for v, rc in res_by_v.items():
             store = simpy.Store(self.env)
@@ -227,6 +250,7 @@ class _Replication:
     def _arrivals(self, idx: int, product: Product):
         arr_rng = np.random.default_rng(np.random.SeedSequence([self.seed, 0, idx]))
         proc_rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1, idx]))
+        fail_rng = np.random.default_rng(np.random.SeedSequence([self.seed, 2, idx])) if self.cfg.failures else None
         lot_rate_s = product.arrival_rate_per_hour / product.batch_size / 3600.0
         mean_gap = 1.0 / lot_rate_s
         n = 0
@@ -242,15 +266,29 @@ class _Replication:
                 mults = [float(m) for m in proc_rng.triangular(0.8, 1.0, 1.2, size=len(product.route))]
             else:
                 mults = [1.0] * len(product.route)
+            draws = fail_rng.random(len(product.route)) if fail_rng is not None else None
             if product.max_wip is not None and self.wip_by_product[product.id] >= product.max_wip:
                 self.rejected[product.id] += 1
                 continue
-            ent = _Entity(f"{product.id}-{n:05d}", product, self.env.now, mults)
+            failures = [[] if draws is None else self._failures(step, mults[i], float(draws[i]), [self.seed, 3, idx, n, i])
+                        for i, step in enumerate(product.route)]
+            ent = _Entity(f"{product.id}-{n:05d}", product, self.env.now, mults, failures)
             self.created += 1
             self.wip.change(self.env.now, +1)
             self.wip_by_product[product.id] += 1
             self._log(EventType.ENTITY_CREATED, ent, station_id=product.route[0].station_id)
             self.env.process(self._flow(ent))
+
+    def _work(self, step: RouteStep, mult: float) -> tuple[float, float]:
+        """(hazırlık, işlem) süresi; ikisi de makinenin çalışma süresidir."""
+        ws = self.stations[step.station_id].ws
+        base = step.processing_time_s if step.processing_time_s is not None else ws.processing_time_s
+        setup = step.setup_time_s if step.setup_time_s is not None else ws.setup_time_s
+        return setup, base * mult
+
+    def _failures(self, step: RouteStep, mult: float, u: float, key: list[int]) -> list[tuple[float, float]]:
+        f = self.cfg.failures.get(step.station_id)
+        return [] if f is None else _draw_failures(key, u, sum(self._work(step, mult)), f)
 
     # ---- varlık akışı
     def _flow(self, ent: _Entity):
@@ -276,27 +314,21 @@ class _Replication:
             yield sreq
             wait = env.now - arrive
             ent.queue_s += wait
-            opid = None
-            if ws.requires_operator:
-                pool = self.pools[VehicleType.OPERATOR]
-                t0 = env.now
-                opid = yield self._acquire(pool, ws.id, "work")
-                ent.resource_wait_s += env.now - t0
-                pool.busy.change(env.now, +1)
-                yield from self._reposition(ent, pool, opid, ws.id, "work")
-            base = step.processing_time_s if step.processing_time_s is not None else ws.processing_time_s
-            setup = step.setup_time_s if step.setup_time_s is not None else ws.setup_time_s
-            proc = base * ent.mults[i]
+            opid = yield from self._call_operator(ent, ws)
+            setup, proc = self._work(step, ent.mults[i])
             start = env.now
             if start >= self.w0:
                 st.visit_waits.append(wait)
             self._log(EventType.PROCESS_STARTED, ent, station_id=ws.id, resource_id=opid)
             st.busy.change(start, +1)
-            yield env.timeout(setup + proc)
+            worked = 0.0
+            for at, repair in ent.failures[i]:
+                yield env.timeout(at - worked)
+                worked = at
+                opid = yield from self._breakdown(ent, st, opid, repair)
+            yield env.timeout(setup + proc - worked)
             st.busy.change(env.now, -1)
-            if opid is not None:
-                pool.store.put(opid)
-                pool.busy.change(env.now, -1)
+            self._free_operator(opid)
             self._log(EventType.PROCESS_FINISHED, ent, station_id=ws.id, resource_id=opid)
             ent.processing_s += proc
             ent.setup_s += setup
@@ -327,6 +359,42 @@ class _Replication:
         self._log(EventType.ENTITY_COMPLETED, ent, station_id=steps[-1].station_id)
         if self.w0 <= env.now <= self.w1:
             self.done.append(ent)
+
+    def _call_operator(self, ent: _Entity, ws: Workstation):
+        """İşlem operatör istiyorsa havuzdan bir operatör alır ve makineye yürütür; kimliğini, istemiyorsa None döner."""
+        if not ws.requires_operator:
+            return None
+        pool = self.pools[VehicleType.OPERATOR]
+        t0 = self.env.now
+        opid = yield self._acquire(pool, ws.id, "work")
+        ent.resource_wait_s += self.env.now - t0
+        pool.busy.change(self.env.now, +1)
+        yield from self._reposition(ent, pool, opid, ws.id, "work")
+        return opid
+
+    def _free_operator(self, opid: str | None) -> None:
+        if opid is not None:
+            pool = self.pools[VehicleType.OPERATOR]
+            pool.store.put(opid)
+            pool.busy.change(self.env.now, -1)
+
+    def _breakdown(self, ent: _Entity, st: _Station, opid: str | None, repair: float):
+        """Makine çalışırken bozulur: parti makinede bekler, operatör serbest kalır ve tamirden sonra yeniden istenir."""
+        env, sid = self.env, st.ws.id
+        st.busy.change(env.now, -1)
+        st.down.change(env.now, +1)
+        if env.now >= self.w0:
+            st.failures += 1
+        self._free_operator(opid)
+        self._log(EventType.MACHINE_FAILED, ent, station_id=sid, resource_id=opid)
+        yield env.timeout(repair)
+        st.down.change(env.now, -1)
+        ent.repair_s += repair
+        self._log(EventType.MACHINE_REPAIRED, ent, station_id=sid)
+        opid = yield from self._call_operator(ent, st.ws)
+        self._log(EventType.PROCESS_RESUMED, ent, station_id=sid, resource_id=opid)
+        st.busy.change(env.now, +1)
+        return opid
 
     def _acquire(self, pool: _Pool, target: str, leg: str):
         """Havuzdan kaynak isteği. `store.items` boşta bekleyenlerdir (en uzun boşta olan başta); doluyken bekleyen
@@ -406,7 +474,7 @@ class _Replication:
         for idx, p in enumerate(self.project.products):
             self.env.process(self._arrivals(idx, p))
         self.env.run(until=self.w1)
-        for lv in [self.wip, *[s.busy for s in self.stations.values()], *[p.busy for p in self.pools.values()]]:
+        for lv in [self.wip, *[lv for s in self.stations.values() for lv in (s.busy, s.down)], *[p.busy for p in self.pools.values()]]:
             lv.close()
         window = self.w1 - self.w0
         d = self.done
@@ -435,6 +503,7 @@ class _Replication:
             avg_resource_wait_s=mean(lambda e: e.resource_wait_s),
             avg_empty_wait_s=mean(lambda e: e.empty_wait_s),
             avg_queue_s=mean(lambda e: e.queue_s),
+            avg_repair_wait_s=mean(lambda e: e.repair_s),
         )
         sts = []
         for s in self.stations.values():
@@ -447,6 +516,8 @@ class _Replication:
                 processed=s.processed,
                 avg_process_s=s.proc_sum / k if s.processed else 0.0,
                 avg_setup_s=s.setup_sum / k if s.processed else 0.0,
+                failures=s.failures,
+                down_share=s.down.area / (s.ws.capacity * window),
             ))
         rss = [
             ResourceStats(vehicle=v, utilization=p.busy.area / (p.cfg.count * window) if p.cfg.count else 0.0,
@@ -509,6 +580,8 @@ def _aggregate_stations(reps: list[list[StationStats]]) -> list[StationStats]:
             processed=round(float(np.mean([c.processed for c in col]))),
             avg_process_s=float(np.mean([c.avg_process_s for c in col])),
             avg_setup_s=float(np.mean([c.avg_setup_s for c in col])),
+            failures=float(np.mean([c.failures for c in col])),
+            down_share=float(np.mean([c.down_share for c in col])),
         ))
     return out
 
@@ -566,6 +639,16 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
             notes.append(f"Boş dönüş rotası bulunamadı: {sum(lost.values())} görevde{scope} boş seyir hesaba katılmadı ({legs}).")
     else:
         notes.append("Boşta/boş araç seyri modellenmedi (empty_travel_m = 0).")
+    fails = in_layout(project.layout, cfg.failures)
+    if fails:
+        notes.append(f"Makine arızaları: {describe(project.layout, cfg.failures)}. Bunlar makine başına ortalamadır; arıza aralığı "
+                     "yalnız çalışılan süredir ve iki süre de rastgele değişir (üstel dağılım). Tamir boyunca parti makinede bekler, "
+                     "operatör başka işe gidebilir; iş kaldığı yerden sürer. Diğer istasyonlar hiç bozulmaz.")
+    if stray := sorted(cfg.failures.keys() - fails.keys()):
+        notes.append(f"Arıza değeri girilen ama yerleşimde bulunmayan istasyon hesaba katılmadı: {', '.join(stray)}.")
+    ci95 = _ci95(kp)
+    if not fails:
+        ci95.pop("avg_repair_wait_s", None)       # modellenmeyen büyüklüğe aralık verilmez
     result = SimResult(
         layout_id=project.layout.id, config=cfg, seed=cfg.seed, kpis=kpis,
         stations=_aggregate_stations([r.stations for r in reps]),
@@ -573,10 +656,11 @@ def run_simulation(project: Project, routes: RouteSet, config: SimConfig | None 
         events=reps[0].events,
         replication_kpis=kp if cfg.replications > 1 else [],
         replication_resources=[r.resources for r in reps] if cfg.replications > 1 else [],
-        ci95=_ci95(kp),
+        ci95=ci95,
         notes=notes, empty_routes=reps[0].empty_routes,
     )
-    result.not_modelled = [*result.not_modelled, *(["iş öncelikleri (geliş sırası, FIFO)"] if cfg.empty_travel else
+    left_out = [*(x for x in result.not_modelled if x != NOT_MODELLED), *LEFT_OUT] if fails else result.not_modelled
+    result.not_modelled = [*left_out, *(["iş öncelikleri (geliş sırası, FIFO)"] if cfg.empty_travel else
                                                    ["boş seyir", "öncelik/dağıtım kuralları (FIFO varsayıldı)"])]
     result.bottleneck_station_id = analyze_bottlenecks(result)["bottleneck_station_id"]
     return result

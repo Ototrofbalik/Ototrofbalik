@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.machine_failures import failures_modelled
 from backend.schemas import (
     FlowMetrics,
     KpiDelta,
@@ -20,14 +21,15 @@ _POOL_LABEL = {"operator": "Operatör havuzu", "forklift": "Forklift filosu", "a
 BREAKDOWN_LABELS = {
     "processing_s": "İşlem", "setup_s": "Hazırlık", "transport_s": "Taşıma", "loadunload_s": "Yükleme/boşaltma",
     "resource_wait_s": "Kaynak bekleme",
-    "empty_wait_s": "Aracın boş gelişini bekleme", "queue_s": "Kuyrukta bekleme",
+    "empty_wait_s": "Aracın boş gelişini bekleme", "queue_s": "Kuyrukta bekleme", "repair_wait_s": "Tamiri bekleme",
 }
 
 
 def analyze_bottlenecks(result: SimResult) -> dict:
     """Utilization + kuyruk bekleme + max kuyruk üzerinden sıralı darboğaz listesi (hesaplanmış sayılarla).
 
-    Skor = 0.5*utilization + 0.3*(avg_queue_wait / max avg_queue_wait) + 0.2*(max_queue_len / max max_queue_len).
+    Skor = 0.5*(utilization + down_share) + 0.3*(avg_queue_wait / max avg_queue_wait) + 0.2*(max_queue_len / max max_queue_len).
+    Arızada geçen süre de kullanılamayan kapasitedir; arıza modellenmediyse 0'dır.
     """
     sts = result.stations
     max_wait = max((s.avg_queue_wait_s for s in sts), default=0.0)
@@ -35,14 +37,14 @@ def analyze_bottlenecks(result: SimResult) -> dict:
     ranking = []
     for s in sts:
         score = (
-            W_UTIL * s.utilization
+            W_UTIL * (s.utilization + s.down_share)
             + W_WAIT * (s.avg_queue_wait_s / max_wait if max_wait > 0 else 0.0)
             + W_QLEN * (s.max_queue_len / max_q if max_q > 0 else 0.0)
         )
         ranking.append({
             "station_id": s.station_id, "score": score, "utilization": s.utilization,
-            "avg_queue_wait_s": s.avg_queue_wait_s, "max_queue_len": s.max_queue_len,
-            "processed": s.processed, "saturated": s.utilization >= SATURATED_UTIL,
+            "down_share": s.down_share, "avg_queue_wait_s": s.avg_queue_wait_s, "max_queue_len": s.max_queue_len,
+            "processed": s.processed, "saturated": s.utilization + s.down_share >= SATURATED_UTIL,
         })
     ranking.sort(key=lambda r: (-r["score"], -r["utilization"], r["station_id"]))
     top = ranking[0] if ranking else None
@@ -60,13 +62,15 @@ def analyze_bottlenecks(result: SimResult) -> dict:
         "loadunload_s": k.avg_loadunload_s, "resource_wait_s": k.avg_resource_wait_s,
         "empty_wait_s": k.avg_empty_wait_s, "queue_s": k.avg_queue_s,
     }
+    if failures_modelled(result):
+        breakdown["repair_wait_s"] = k.avg_repair_wait_s
     total = sum(breakdown.values())
     shares = {n: (v / total if total > 0 else 0.0) for n, v in breakdown.items()}
     findings: list[str] = []
     if bid:
         t = top
         findings.append(
-            f"Darboğaz adayı: {bid} (kullanım %{t['utilization'] * 100:.1f}, ort. kuyruk bekleme "
+            f"Darboğaz adayı: {bid} (kullanım %{t['utilization'] * 100:.1f}{down_text(t)}, ort. kuyruk bekleme "
             f"{t['avg_queue_wait_s']:.0f} s, maks. kuyruk {t['max_queue_len']})."
         )
     for rc in resource_constraints:
@@ -84,6 +88,11 @@ def analyze_bottlenecks(result: SimResult) -> dict:
         "time_breakdown_share": shares,
         "findings": findings,
     }
+
+
+def down_text(ranked: dict) -> str:
+    """Bulgu cümlesine arıza payı; istasyon hiç bozulmadıysa boş."""
+    return f", arızada %{ranked['down_share'] * 100:.1f}" if ranked["down_share"] else ""
 
 
 # ad -> (birim, daha iyi yön: +1 yüksek iyi, -1 düşük iyi, 0 belirsiz)
@@ -105,6 +114,7 @@ _KPI_META: dict[str, tuple[str, int]] = {
     "avg_resource_wait_s": ("s", -1),
     "avg_empty_wait_s": ("s", -1),
     "avg_queue_s": ("s", -1),
+    "avg_repair_wait_s": ("s", -1),
 }
 _FLOW_META = {
     "total_distance_m_per_hour": ("m/saat", -1),
