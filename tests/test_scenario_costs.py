@@ -19,6 +19,7 @@ from scipy.stats import ttest_rel
 from backend import services
 from backend.analytics.number_format import money
 from backend.analytics.scenario_costs import (
+    NEEDS_RERUN,
     cost_columns,
     cost_fields,
     cost_rows,
@@ -92,6 +93,12 @@ def build(demo):
             project_id=p.id, layout_id=p.layout.id, config=ScenarioExperimentConfig(replications=3, scenarios=[o.scenario for o in out]),
             baseline=ScenarioOutcome(scenario=None, sim=base), outcomes=out, ranking=list(names), findings=[], notes=[])
     return make
+
+
+def before_cost_support(exp: ScenarioExperiment) -> ScenarioExperiment:
+    """Maliyet hesabından önceki sürümün kaydettiği deney: tekrar başına yol verisi yok."""
+    sim = exp.baseline.sim.model_copy(update={"replication_resources": []})
+    return exp.model_copy(update={"baseline": exp.baseline.model_copy(update={"sim": sim})})
 
 
 def _priced(demo, exp, cost=FULL):
@@ -202,10 +209,27 @@ def test_break_even_margin_when_margin_is_unknown(demo, build):
 
 
 def test_experiment_saved_before_cost_support_is_refused(demo, build):
+    assert scenario_costs(before_cost_support(build("op")), demo[0].model_copy(update={"cost": FULL})) is None
+
+
+def test_road_cost_is_per_measured_hour(demo, build):
+    """Yol, ısınma dışındaki sürede ölçülür: 10 saatlik koşunun ilk 2 saati ısınmaysa sonuç 8 saatlik koşuyla aynıdır."""
     exp = build("op")
-    old = exp.model_copy(update={"baseline": exp.baseline.model_copy(update={
-        "sim": exp.baseline.sim.model_copy(update={"replication_resources": []})})})
-    assert scenario_costs(old, demo[0].model_copy(update={"cost": FULL})) is None
+    cfg = exp.baseline.sim.config.model_copy(update={"duration_s": 36_000.0, "warmup_s": 7_200.0})
+
+    def shift(o):
+        return o.model_copy(update={"sim": o.sim.model_copy(update={"config": cfg})})
+    longer = exp.model_copy(update={"baseline": shift(exp.baseline), "outcomes": [shift(o) for o in exp.outcomes]})
+    assert _priced(demo, longer)[1] == _priced(demo, exp)[1]
+
+
+def test_uncertain_gain_has_no_payback_and_no_break_even(demo, build):
+    """Ortalaması artı ama aralığı sıfırı içeren kazançtan ne geri ödeme ne de başabaş payı çıkarılır."""
+    exp = build("x", cases={"x": (0, 0, 1, False, [6.0, 8.6, 8.0], BASE[1])})
+    c, r = _priced(demo, exp)
+    assert r["x"].net_per_hour.mean > 0 and not r["x"].net_per_hour.significant
+    assert r["x"].payback_days is None and r["x"].break_even_margin is None and cost_rows(c, exp)[0][-1] == "belirsiz"
+    assert c.findings == ["Girilen maliyetlerle hiçbir senaryo anlamlı net kazanç sağlamıyor."]
 
 
 # --------------------------------------------------------------------------- bulgular
@@ -234,6 +258,15 @@ def test_unclear_and_losing_extra_investment(demo, build):
     cases["op+fk"] = (1, 1, 0, False, *ONE_OP)
     c, _ = _priced(demo, build("op", "op+fk", cases=cases))
     assert "op seçeneğinden op+fk seçeneğine geçmek saatte 600 TRY kaybettiriyor (%95 aralık -600 ile -600)." in c.findings
+
+
+def test_only_the_extra_part_of_the_investment_counts(demo, build):
+    """İki seçenek de aynı yerleşim yatırımını içeriyorsa, operatör eklemek ek yatırım istemez."""
+    cases = {**CASES, "op+yerlesim": (1, 0, 0, True, [9.0, 10.1, 10.9], [400, 480, 400])}
+    c, r = _priced(demo, build("yerlesim", "op+yerlesim", cases=cases))
+    assert r["yerlesim"].one_off == r["op+yerlesim"].one_off > 0
+    assert c.findings[1] == ("yerlesim seçeneğinden op+yerlesim seçeneğine geçmek saatte 250 TRY daha kazandırıyor "
+                             "(%95 aralık +250 ile +250).")
 
 
 def test_missing_investment_is_said_in_the_finding(demo, build):
@@ -274,7 +307,7 @@ def test_reading_and_writing_values_keeps_the_rest():
     assert c.margin_per_unit == 200 and c.assumed and FULL.labor_cost_per_hour == 250
     new = with_costs(None, {"margin_per_unit": 1.0, "work_hours_per_day": None}, assumed=False)
     assert new.margin_per_unit == 1 and new.work_hours_per_day == 8 and new.currency == "TRY"      # boş bırakılan gün 8 saate döner
-    assert read_cost(None, "margin_per_unit") is None
+    assert read_cost(None, "margin_per_unit") is None and read_cost(None, "work_hours_per_day") == 8       # hesapta kullanılan değer
 
 
 @pytest.mark.parametrize("bad", [{"margin_per_unit": -1.0}, {"machine_price.drill": float("nan")}, {"cost_per_meter.forklift": -0.1},
@@ -378,7 +411,7 @@ def test_saving_costs_touches_nothing_else_and_reprices_the_stored_experiment(db
         services.save_costs("yok", FULL)
 
 
-def test_costs_over_the_api(db):
+def test_costs_over_the_api(db, monkeypatch):
     from backend.main import app
 
     c = TestClient(app)
@@ -391,6 +424,10 @@ def test_costs_over_the_api(db):
     assert c.put(f"/projects/{db.id}/cost", json={"margin_per_unit": -5}).status_code == 422
     assert c.put("/projects/yok/cost", json={}).status_code == 404
     assert services.get_project(db.id).cost.margin_per_unit == 150              # reddedilen istek bir şey değiştirmedi
+    exp_id, exp = services.get_latest_scenario_experiment(db.id)
+    monkeypatch.setattr(services, "get_latest_scenario_experiment", lambda *a, **k: (exp_id, before_cost_support(exp)))
+    r = c.get(f"/projects/{db.id}/resource-scenarios/costs")
+    assert r.status_code == 422 and NEEDS_RERUN in r.json()["detail"]
 
 
 def test_assistant_reports_costs_but_never_invents_them(db, tmp_path):

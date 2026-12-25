@@ -83,7 +83,7 @@ Her ajan ayrı **git worktree**'de çalışır (branch `agent/<ad>`); Master bir
 - Modellenmeyenler (`SimResult.not_modelled`) açıkça belirtilir; modellenmiş gibi gösterilmez.
 - CRN: varış ve işlem süresi RNG'leri ayrı `numpy.random.Generator(seed)`; senaryolar aynı seed. Kaynak ve yerleşim senaryolarında fark eşleştirilmiş %95 aralıkla verilir; aralık sıfırı içeriyorsa iyi/kötü denmez.
 - Yalnız birinde boş seyir modellenen iki koşu karşılaştırılırsa (`ScenarioComparison.comparable=False`) iyileşme ve tasarruf iddiası yapılmaz.
-- Tasarruf/ROI: `Project.cost is None` ise `None` döner.
+- Tasarruf: `Project.cost is None` ise `None` döner. Senaryoların net kazancı ve geri ödemesi yalnız girilen maliyetlerle hesaplanır; girilmeyen maliyet 0 sayılmaz, adıyla bildirilir (`docs/scenario_costs.md`).
 - Rapordaki her sayı `build_report_context` içinde nesnelerden okunur; QA testi rapor↔hesap tutarlılığını doğrular.
 - Optimizasyon yalnız `validate_layout` hatasız sonuçları önerir.
 

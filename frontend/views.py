@@ -705,7 +705,8 @@ def _cost_form(p, exp) -> None:
         for i in range(0, len(fields), 3):
             for col, f in zip(st.columns(3), fields[i:i + 3], strict=False):
                 day, key = f.key == HOURS, f"cost_{p.id}_{f.key}"
-                st.session_state.setdefault(key, read_cost(p.cost, f.key))
+                if key not in st.session_state or (day and st.session_state[key] is None):        # günlük çalışma boş kalamaz
+                    st.session_state[key] = read_cost(p.cost, f.key)
                 values[f.key] = col.number_input(
                     f.label, min_value=1.0 if day else 0.0, max_value=24.0 if day else None, value=None, step=float(f.step),
                     format="%.3f" if f.step < 1 else "%.0f" if f.step >= 1000 else "%.2f",

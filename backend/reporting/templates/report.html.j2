@@ -51,8 +51,7 @@
       <figcaption>{{ figs[key].caption }}</figcaption>
     </figure>
     {% endfor %}
-    {% if s.sub %}
-    {% set u = s.sub %}
+    {% for u in s|subs %}
     <div id="{{ u.id }}">
       <h3>{{ u.title }}</h3>
       {% for p in u.paragraphs %}<p>{{ p }}</p>{% endfor %}
@@ -72,7 +71,7 @@
       {% endfor %}
       {% for n in u.notes %}<p class="note">{{ n }}</p>{% endfor %}
     </div>
-    {% endif %}
+    {% endfor %}
   </section>
   {% endfor %}
 </main>

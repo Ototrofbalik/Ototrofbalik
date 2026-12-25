@@ -54,9 +54,15 @@ def _out_name(ctx: dict, ext: str) -> str:
     return f"report_{ctx['project_id']}.{ext}"
 
 
+def _subs(section: dict) -> list[dict]:
+    """Bölümün alt başlıkları sırasıyla (10. bölüm: senaryolar, ardından maliyet)."""
+    sub = section.get("sub")
+    return [sub, *_subs(sub)] if sub else []
+
+
 def _units(ctx: dict) -> list[dict]:
-    """Bölümler ve alt başlıkları (10. bölümdeki senaryolar) çıktı sırasıyla."""
-    return [u for s in ctx["sections"] for u in (s, s.get("sub")) if u]
+    """Bölümler ve alt başlıkları çıktı sırasıyla."""
+    return [u for s in ctx["sections"] for u in (s, *_subs(s))]
 
 
 # --------------------------------------------------------------------------- HTML
@@ -64,6 +70,7 @@ def export_html(ctx: dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=select_autoescape(["html", "j2"]))
     env.filters["fmt"] = fmt
+    env.filters["subs"] = _subs
     env.tests["warning"] = is_warning
     used = {k for s in _units(ctx) for k in s["figures"]}
     figs = {k: {"caption": ctx["_figures"][k]["caption"],
@@ -306,7 +313,8 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
     sheet("Olay Özeti", ["event_summary"])
     sheet("Alternatifler", ["alternatives", "moved"], note_from="proposed_layout")
     sheet("Karşılaştırma", ["comparison"], note_from="scenario_comparison")
-    _scenario_sheet(wb, ctx)
+    for block in (u for u in _units(ctx) if "sheet" in u):
+        _block_sheet(wb, ctx, block)
     sheet("Metodoloji", ["methodology"])
     _heatmap_sheets(wb, ctx)
     for ws in wb.worksheets:
@@ -316,12 +324,11 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
     return path
 
 
-def _scenario_sheet(wb: Any, ctx: dict) -> None:
-    """Senaryolar: bulgular, sayısal tablo, notlar ve grafik; deney yoksa yalnız "çalıştırılmadı"."""
+def _block_sheet(wb: Any, ctx: dict, block: dict) -> None:
+    """Alt başlığın sayfası: bulgular, sayısal tablolar, notlar ve grafik; sonuç yoksa yalnız nedeni."""
     from openpyxl.drawing.image import Image as XLImage
 
-    block = next(u for u in _units(ctx) if u["id"] == "resource_scenarios")
-    ws = wb.create_sheet("Senaryolar")
+    ws = wb.create_sheet(block["sheet"])
     r = 1
     if ctx["data_label"]:
         ws.cell(row=r, column=1, value=ctx["data_label"])
@@ -334,24 +341,26 @@ def _scenario_sheet(wb: Any, ctx: dict) -> None:
     if not block["tables"]:
         ws.column_dimensions["A"].width = 100
         return
-    t = block["tables"][0]
-    columns, rows = t["xl"]
-    r = _write_table(ws, {"caption": t["caption"], "columns": columns, "rows": rows}, r + 1)
-    for row in ws.iter_rows(min_row=r - len(rows) - 1, max_row=r - 2, min_col=2, max_col=len(columns)):
-        for c in row:
-            if isinstance(c.value, float):
-                c.number_format = "0.00"
+    r += 1
+    for t in block["tables"]:
+        columns, rows = t["xl"]
+        r = _write_table(ws, {"caption": t["caption"], "columns": columns, "rows": rows}, r)
+        for row in ws.iter_rows(min_row=r - len(rows) - 1, max_row=r - 2, min_col=2, max_col=len(columns)):
+            for c in row:
+                if isinstance(c.value, float) and "number_format" in t:
+                    c.number_format = t["number_format"]
     for text in block["notes"]:
         ws.cell(row=r, column=1, value=text)
         r += 1
     for key in block["figures"]:
         ws.add_image(XLImage(io.BytesIO(figure_png(ctx, key))), f"A{r + 1}")
-    # Uzun bulgu/not cümleleri ilk sütunu şişirmesin: genişlik yalnız tablodan.
+    # Uzun bulgu/not cümleleri ilk sütunu şişirmesin: genişlik yalnız tablolardan.
     from openpyxl.utils import get_column_letter
 
-    for j, head in enumerate(columns, start=1):
-        longest = max([len(str(head))] + [len(str(row[j - 1])) for row in rows if isinstance(row[j - 1], str)])
-        ws.column_dimensions[get_column_letter(j)].width = min(max(10, longest + 2), 60)
+    grid = [row for t in block["tables"] for row in (t["xl"][0], *t["xl"][1])]
+    for j in range(max(map(len, grid))):
+        longest = max(len(row[j]) for row in grid if j < len(row) and isinstance(row[j], str))
+        ws.column_dimensions[get_column_letter(j + 1)].width = min(max(10, longest + 2), 60)
 
 
 def _grid_block(ws: Any, grid: Any, caption: str, row0: int, unit_hdr: str) -> int:

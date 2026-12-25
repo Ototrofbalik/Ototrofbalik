@@ -17,7 +17,11 @@ Hesap `backend/analytics/scenario_costs.py` içindedir; ekran, rapor, API ve asi
 | Günlük çalışma | saat | Geri ödemeyi iş gününe çevirmek için (varsayılan 8) |
 
 Boş alan 0 değildir. Girilmeyen bir maliyete bağlı sonuç hesaplanmaz ve hangi girdinin eksik olduğu yazılır.
-Demo projede bu alanlar boştur; yalnız yol maliyeti varsayımsal değerle gelir.
+Demo projede bu alanlar boştur; yalnız yol maliyeti varsayımsal değerle gelir (forklift 0,02 TRY/m, operatör 0).
+
+Yol maliyeti sonucu kolayca çevirir. 0,20 TRY/m küçük görünür ama 2,5 m/s hızdaki forklift için saatte 1.800 TRY demektir;
+katkı payı 150 TRY iken demodaki yeni yerleşimin net kazancını saatte 127'den 314 TRY'ye çıkarır. Bu yüzden notlarda, girilen
+değerin bir saatlik harekete karşılığı yazar.
 
 ## Hesap
 
@@ -33,6 +37,7 @@ Her tekrar `i` için (mevcut durum ve senaryo aynı seed'le koşar):
 - Geri ödeme (iş günü) = tek seferlik maliyet / (net kazanç x günlük çalışma). Yalnız net kazanç anlamlı biçimde artıysa verilir;
   aralığı, net kazanç aralığının uçlarından gelir.
 - Katkı payı girilmediyse başabaş katkı payı verilir: saatlik ek maliyet / ek üretim.
+- Yerleşimin iki koşu karşılaştırmasındaki (raporun 11. bölümü) geri ödemesi, yalnız birebir o yerleşim senaryo olarak denendiyse yazılır.
 - **Ek yatırımın karşılığı:** büyük bir senaryo, içindeki en kazançlı küçük senaryoyla da karşılaştırılır. "+1 operatör, +1 makine"
   mevcut duruma göre kendini ödüyor görünebilir ama kazancın çoğu operatörden geliyorsa makine parasını çıkarmaz.
 

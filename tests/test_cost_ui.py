@@ -5,10 +5,12 @@ from backend import services
 from backend.analytics.scenario_costs import NEEDS_RERUN, NOT_ENTERED, cost_columns, cost_rows, scenario_costs
 from backend.reporting import builder
 from tests import test_scenario_ui as ui
+from tests.test_scenario_costs import before_cost_support
 
 app = ui.app
 PID = ui.PID
 MARGIN, WAGE, FORKLIFT = "Ürün başına katkı payı (TRY/adet)", "Operatör (TRY/saat)", "Forklift (TRY/saat)"
+HOURS = "Günlük çalışma (saat)"
 
 
 def _field(at, label):
@@ -30,7 +32,7 @@ def test_only_tried_options_are_asked_and_start_empty(app):
     _try_defaults(app)
     assert builder.COST_TITLE in [s.value for s in app.subheader]
     assert _fields(app) == {MARGIN: None, WAGE: None, FORKLIFT: None, "Operatör yolu (TRY/m)": 0.0, "Forklift yolu (TRY/m)": 0.02,
-                            "Günlük çalışma (saat)": 8.0}                      # makine ve yerleşim denenmedi: sorulmaz
+                            HOURS: 8.0}                      # makine ve yerleşim denenmedi: sorulmaz
     assert NOT_ENTERED in ui._text(app) and len(app.table) == 1                 # uydurma sonuç yok
 
 
@@ -60,8 +62,10 @@ def test_clearing_a_field_removes_the_result(app):
     ui._click(app, label="Maliyetleri kaydet")
     assert services.get_project(PID).cost.assumed is False and "tahmini olarak işaretli" not in ui._text(app)
     _field(app, WAGE).set_value(None)
+    _field(app, HOURS).set_value(None)
     ui._click(app, label="Maliyetleri kaydet")
     assert services.get_project(PID).cost.labor_cost_per_hour is None
+    assert _field(app, HOURS).value == 8 == services.get_project(PID).cost.work_hours_per_day     # hesapta kullanılan değer görünür
     row = next(r for r in app.table[1].value.values.tolist() if r[0] == "+1 operatör")
     assert row[2] == "girilmedi" and row[4] == "—"
 
@@ -69,8 +73,6 @@ def test_clearing_a_field_removes_the_result(app):
 def test_result_saved_before_cost_support_asks_for_a_rerun(app, monkeypatch):
     _try_defaults(app)
     exp_id, exp = ui._latest()
-    old = exp.model_copy(update={"baseline": exp.baseline.model_copy(update={
-        "sim": exp.baseline.sim.model_copy(update={"replication_resources": []})})})
-    monkeypatch.setattr(services, "get_latest_scenario_experiment", lambda *a, **k: (exp_id, old))
+    monkeypatch.setattr(services, "get_latest_scenario_experiment", lambda *a, **k: (exp_id, before_cost_support(exp)))
     app.run()
     assert not app.exception and NEEDS_RERUN in ui._text(app) and _fields(app) == {}

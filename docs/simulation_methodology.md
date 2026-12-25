@@ -66,5 +66,6 @@ Soru: "bir operatör / araç / makine eklersem ya da yerleşimi değiştirirsem 
 - İşlem süreleri varsayılan olarak ±%20 üçgen dağılımla değişir. Sabit süreler operatör havuzu doyduğunda yapay bir faz kilitlenmesi yaratabilir (demoda aynı sistem sabit sürelerle 5,63, değişken sürelerle 6,19 adet/saat verir).
 - Toplam mesafeler üretimle birlikte büyüdüğü için senaryoda iyi/kötü sayılmaz.
 - `findings` cümleleri yalnız hesaplanmış sayılardan kurulur: en çok artıran, daha az değişiklikle kazancın en az %80'ini veren (yerleşim değişikliği yalnız en iyi senaryonun da parçasıysa daha az sayılır), yerleşimin mesafe etkisi ve yan yana farklar, darboğaz görünen istasyona makine eklemenin işe yaramaması, anlamlı fark olmayanlar.
-- Sınırlar: istasyonları taşımanın maliyeti ve taşıma sırasındaki üretim duruşu yoktur; eklenen makinenin kapladığı alan yerleşimde kontrol edilmez; yatırım ve işçilik maliyeti yoktur; aralıklar senaryo başınadır (çoklu karşılaştırma düzeltmesi yok); vardiya boş sistemle başlar.
+- Deney yalnız üretimi ölçer. İşçilik, yatırım, istasyon taşıma ve duruş maliyeti kayıtlı deneyin üstüne ayrıca hesaplanır: `docs/scenario_costs.md`.
+- Sınırlar: eklenen makinenin kapladığı alan yerleşimde kontrol edilmez; aralıklar senaryo başınadır (çoklu karşılaştırma düzeltmesi yok); vardiya boş sistemle başlar.
 - Deney `scenario_experiments` tablosuna yazılır; `simulation_runs`'a yazılmaz, böylece son simülasyon mevcut durum olarak kalır. Proje ayarı değişmez.

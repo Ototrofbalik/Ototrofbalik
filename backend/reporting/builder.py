@@ -31,6 +31,17 @@ from backend.analytics.heatmaps import (
     station_time_utilization,
 )
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.number_format import exact
+from backend.analytics.scenario_costs import (
+    NEEDS_RERUN,
+    NOT_ENTERED,
+    cost_columns,
+    cost_fields,
+    cost_rows,
+    layout_payback,
+    read_cost,
+    scenario_costs,
+)
 from backend.analytics.scenario_figures import signed, throughput_figure, verdict
 from backend.layout.validation import validate_layout
 from backend.reporting.labels import (
@@ -55,6 +66,7 @@ from backend.schemas import (
     Project,
     RouteSet,
     ScenarioComparison,
+    ScenarioCosts,
     ScenarioExperiment,
     ScenarioOutcome,
     SimResult,
@@ -228,7 +240,7 @@ NO_EXPERIMENT = ("Senaryo deneyi çalıştırılmadı: bu yerleşim için kayıt
 
 def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, alternatives: list[LayoutAlternative],
                     figs: dict[str, dict]) -> dict:
-    block: dict[str, Any] = {"id": "resource_scenarios", "title": SCENARIO_TITLE, "paragraphs": [],
+    block: dict[str, Any] = {"id": "resource_scenarios", "title": SCENARIO_TITLE, "sheet": "Senaryolar", "paragraphs": [],
                              "bullets": [], "tables": [], "figures": [], "notes": [], "figures_first": True}
     if exp is None:
         block["paragraphs"] = [NO_EXPERIMENT]
@@ -236,9 +248,44 @@ def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, alternatives
     figs["scenarios"] = {"caption": "Senaryolar: verim farkı ve %95 aralık",
                          "fig": throughput_figure(exp, layout)}
     table = _table("scenarios", "Senaryo sonuçları", SCENARIO_COLUMNS, scenario_rows(exp, layout))
-    table["xl"] = _scenario_numeric(exp, layout)
+    table |= {"xl": _scenario_numeric(exp, layout), "number_format": "0.00"}
     outdated = [OUTDATED_LAYOUT] if layouts_outdated(exp, alternatives) else []
     block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=[*outdated, *exp.notes])
+    return block
+
+
+def _cost_numeric(c: ScenarioCosts, exp: ScenarioExperiment) -> tuple[list[str], list[list[Any]]]:
+    """Excel için sayısal hücreli maliyet tablosu (yuvarlanmamış değerler)."""
+    names, cur = {o.scenario.id: o.scenario.name for o in exp.outcomes}, c.currency
+    cols = ["Senaryo", *(f"{x} ({cur}/saat)" for x in ("Ek üretim", "Ek kaynak", "Yol", "Net kazanç")), "Alt sınır (%95)", "Üst sınır (%95)",
+            "Sonuç", f"Tek seferlik maliyet ({cur})", "Geri ödeme (iş günü)", "Alt sınır (iş günü)", "Üst sınır (iş günü)",
+            f"Saatlik maliyeti karşılayan katkı payı ({cur}/adet)"]
+
+    def bounds(i: Any) -> list[float | None]:
+        return [i.mean, i.lo, i.hi] if i else [None] * 3
+
+    rows = []
+    for r in c.rows:
+        n = r.net_per_hour
+        outcome = "hesaplanmadı" if n is None else "belirsiz" if not n.significant else "kazanç" if n.mean > 0 else "kayıp"
+        rows.append([names[r.scenario_id], r.output_per_hour, r.resources_per_hour, r.travel_per_hour, *bounds(n), outcome, r.one_off,
+                     *bounds(r.payback_days), r.break_even_margin])
+    return cols, rows
+
+
+def _cost_block(exp: ScenarioExperiment, costs: ScenarioCosts | None, project: Project) -> dict:
+    block: dict[str, Any] = {"id": "scenario_costs", "title": COST_TITLE, "sheet": COST_TITLE, "paragraphs": [], "bullets": [],
+                             "tables": [], "figures": [], "notes": []}
+    if costs is None or not costs.entered:
+        block["paragraphs"] = [NOT_ENTERED if costs else NEEDS_RERUN]
+        return block
+    values = [(f.label, read_cost(project.cost, f.key)) for f in cost_fields(exp, project)]
+    columns = ["Girdi", "Değer"]
+    entered = _table("cost_inputs", "Girilen maliyetler", columns, [[n, "girilmedi" if v is None else exact(v)] for n, v in values])
+    entered["xl"] = (columns, [["girilmedi" if v is None else v for v in row] for row in values])
+    result = _table("scenario_costs", "Senaryoların maliyeti ve kazancı", cost_columns(costs), cost_rows(costs, exp))
+    result |= {"xl": _cost_numeric(costs, exp), "number_format": "#,##0.00"}
+    block.update(bullets=costs.findings, tables=[entered, result], notes=costs.notes)
     return block
 
 
@@ -253,6 +300,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         experiment = None                    # başka yerleşimin deneyi ve optimizasyonu bu raporda kullanılmaz
     if opt is not None and opt.baseline_layout_id != layout.id:
         opt = None
+    costs = scenario_costs(experiment, project) if experiment else None
     figs: dict[str, dict] = {}
     notes_global: list[str] = []
     if baseline_sim.layout_id != layout.id:
@@ -355,7 +403,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     if experiment is not None:
         bullets.append(f"Senaryo deneyi ({experiment.config.replications} tekrar): mevcut verim "
                        f"{_comma(experiment.baseline.kpis.throughput_per_hour)} adet/saat; ayrıntı ve varsayımlar 10. bölümde.")
-        bullets.extend(headline(experiment))
+        bullets.extend(headline(experiment) + (costs.headline if costs else []))
     if not validation.valid:
         bullets.append("UYARI: mevcut layout doğrulamadan geçemedi; sonuçlar dikkatle yorumlanmalı.")
     sections.append(_section(2, "executive_summary", bullets=bullets))
@@ -521,6 +569,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
             figures=["kpi_deltas", "heatmap_compare"]))
 
     sections[-1]["sub"] = _scenario_block(experiment, layout, opt.alternatives if opt else [], figs)
+    if experiment is not None:
+        sections[-1]["sub"]["sub"] = _cost_block(experiment, costs, project)
 
     # 11 --------------------------------------------------------------- İyileştirme KPI'ları
     if comparison is None:
@@ -548,7 +598,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                 ["tasarruf", sv["travel_cost_per_hour"]]]))
             p11.append("Tasarruf yalnız katedilen mesafe (yüklü + boş seyir) x birim maliyetten hesaplanır."
                        + (" Birim maliyetler VARSAYIMSALDIR." if project.cost.assumed else ""))
-            p11.append(f"ROI {NOT_COMPUTED}: yatırım/yeniden yerleşim maliyeti verisi şemada tanımlı değil.")
+            p11.append(layout_payback(costs, experiment, best.layout))
         sections.append(_section(11, "improvement_kpis", paragraphs=p11, tables=t11))   # KPI değişim grafiği 10. bölümde
 
     # 12 --------------------------------------------------------------- AI

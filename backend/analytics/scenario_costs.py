@@ -13,6 +13,7 @@ from backend.analytics.number_format import decimals, money
 from backend.schemas import (
     CostConfig,
     Interval,
+    Layout,
     Project,
     ResourceScenario,
     ScenarioCost,
@@ -23,7 +24,7 @@ from backend.schemas import (
     VehicleType,
 )
 from backend.simulation.engine import VEHICLE_TR
-from backend.simulation.experiments import layout_only, paired_interval, single_addition
+from backend.simulation.experiments import layout_only, layout_trial, paired_interval, single_addition
 
 MARGIN, WAGE, HOURS = "margin_per_unit", "labor_cost_per_hour", "work_hours_per_day"
 RELOCATION, DOWNTIME = "relocation_cost_per_station", "relocation_downtime_h"
@@ -80,10 +81,10 @@ def cost_fields(exp: ScenarioExperiment, project: Project) -> list[CostField]:
 
 
 def read_cost(cost: CostConfig | None, key: str) -> float | None:
-    """`key` alanının değeri; girilmediyse None."""
+    """`key` alanının hesapta kullanılan değeri; girilmediyse None (günlük çalışmanın varsayılanı vardır)."""
     name, _, item = key.partition(".")
-    value = getattr(cost, name) if cost else None
-    return value.get(item) if item and value is not None else value
+    value = getattr(cost or CostConfig(), name)
+    return value.get(item) if item else value
 
 
 def with_costs(cost: CostConfig | None, values: dict[str, float | None], assumed: bool) -> CostConfig:
@@ -190,6 +191,10 @@ def _payback(investment: float | None, net: Interval | None, day: float) -> Inte
 
 
 # --------------------------------------------------------------------------- bulgular
+def _basis(assumed: bool) -> str:
+    return "Tahmini maliyetlerle" if assumed else "Girilen maliyetlerle"
+
+
 def _range(i: Interval, nd: int) -> str:
     return f"%95 aralık {money(i.lo, True, nd)} ile {money(i.hi, True, nd)}"
 
@@ -222,11 +227,11 @@ def _findings(exp: ScenarioExperiment, rows: list[ScenarioCost], net: dict[str, 
     winners = [r for r in priced if _gains(r.net_per_hour)]
     rest: list[str] = []
     if not winners:
-        top = ["Girilen maliyetlerle hiçbir senaryo anlamlı net kazanç sağlamıyor."]
+        top = [f"{_basis(cost.assumed)} hiçbir senaryo anlamlı net kazanç sağlamıyor."]
     else:
         r = winners[0]
         n, nd = r.net_per_hour, decimals(r.net_per_hour.lo, r.net_per_hour.hi)
-        lead = "Girilen maliyetlerle " + ("net kazancı en yüksek" if r is priced[0] else "anlamlı net kazanç sağlayan en iyi seçenek")
+        lead = f"{_basis(cost.assumed)} " + ("net kazancı en yüksek" if r is priced[0] else "anlamlı net kazanç sağlayan en iyi seçenek")
         tail = ("; tek seferlik maliyeti girilmedi." if r.one_off is None else "." if r.payback_days is None else
                 f"; tek seferlik {money(r.one_off)} {cur} yaklaşık {_days(r.payback_days.mean)} iş gününde geri döner.")
         top = [f"{lead}: {sc[r.scenario_id].name} ({money(n.mean, True, nd)} {cur}/saat, {_range(n, nd)}){tail}"]
@@ -263,6 +268,25 @@ def _upgrade(a: ScenarioCost, b: ScenarioCost, sc: dict[str, ResourceScenario], 
     return f"{step} geçmek saatte {money(d.mean, nd=nd)} {cur} daha kazandırıyor ({_range(d, nd)})" + (
         "; ek yatırım tutarı girilmedi." if extra is None else "." if back is None else
         f"; ek {money(extra)} {cur} yaklaşık {_days(back.mean)} iş gününde geri döner.")
+
+
+def layout_payback(costs: ScenarioCosts | None, exp: ScenarioExperiment | None, layout: Layout) -> str:
+    """Önerilen yerleşimin geri ödemesi; birebir o yerleşim denenmediyse veya maliyeti eksikse nedeni."""
+    trial = layout_trial(exp, layout)
+    if trial is None:
+        return "ROI hesaplanamadı: bu yerleşim senaryo deneyinde denenmedi."
+    if costs is None:
+        return "ROI hesaplanamadı: senaryo deneyi maliyet hesabından önce kaydedildi."
+    r = next(r for r in costs.rows if r.scenario_id == trial.scenario.id)
+    basis, cur, n, days = _basis(costs.assumed), costs.currency, r.net_per_hour, r.payback_days
+    if r.missing:
+        return f"ROI hesaplanamadı: {', '.join(r.missing)} girilmedi."
+    if not _gains(n):
+        return f"{basis} bu yerleşim anlamlı net kazanç sağlamıyor; geri ödemesi yok."
+    gain = f"{basis} bu yerleşim saatte {money(n.mean, True)} {cur} net kazandırıyor"
+    return f"{gain}; tek seferlik maliyeti 0 girildi." if days is None else (
+        f"{gain}; tek seferlik {money(r.one_off)} {cur} yaklaşık {_days(days.mean)} iş gününde geri döner "
+        f"(%95 aralık {_days(days.lo)}–{_days(days.hi)}).")
 
 
 def _notes(exp: ScenarioExperiment, project: Project, rows: list[ScenarioCost], cost: CostConfig, fields: list[CostField]) -> list[str]:

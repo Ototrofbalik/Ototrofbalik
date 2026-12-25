@@ -197,15 +197,20 @@ def _moved(old: Layout, new: Layout) -> list[str]:
     return sorted(w.id for w in new.workstations if at.get(w.id) != (w.x, w.y, w.rotation))
 
 
-def layout_effect(exp: ScenarioExperiment, layout: Layout) -> PairedDelta | None:
-    """Kaynak eklemeden yalnız BU yerleşimin verim farkı; deneyde birebir aynı yerleşim yoksa None."""
-    return next((o.delta("throughput_per_hour") for o in exp.outcomes
-                 if o.scenario.layout == layout and not o.scenario.changes_resources), None)
+def layout_trial(exp: ScenarioExperiment | None, layout: Layout) -> ScenarioOutcome | None:
+    """Kaynak eklemeden yalnız BU yerleşimin denendiği senaryo; deneyde birebir aynı yerleşim yoksa None."""
+    return next((o for o in exp.outcomes if o.scenario.layout == layout and not o.scenario.changes_resources), None) if exp else None
+
+
+def layout_effect(exp: ScenarioExperiment | None, layout: Layout) -> PairedDelta | None:
+    """Yalnız BU yerleşimin verim farkı; denenmediyse None."""
+    o = layout_trial(exp, layout)
+    return o.delta("throughput_per_hour") if o else None
 
 
 def layout_effect_sentence(exp: ScenarioExperiment | None, layout: Layout) -> str | None:
     """Tek koşudan gelen yerleşim farkının yanına yazılacak tekrarlı sonuç; bu yerleşim denenmediyse None."""
-    d = layout_effect(exp, layout) if exp else None
+    d = layout_effect(exp, layout)
     if exp is None or d is None:
         return None
     return (f"{exp.config.replications} tekrarlı denemede verim farkı {signed(d.mean)} adet/saat ({_range(d)})"

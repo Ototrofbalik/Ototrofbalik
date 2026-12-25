@@ -43,5 +43,10 @@ Kapı G2: merge + pytest + ruff.
 |---|---|---|---|
 | W5-LAYOUT | Master | Senaryoda tam yerleşim, yeniden rota, yan yana fark cümleleri, arayüz/rapor/araç | Bağımsız simülasyonla birebir, farklar el hesabıyla, bilerek konan 20 hata yakalanır |
 
+## Dalga 6 — Senaryoların maliyeti ve kazancı ☑
+| ID | Sahip | İş | Kabul |
+|---|---|---|---|
+| W6-COST | Master | Maliyet girdileri, saatlik net kazanç ve %95 aralığı, tek seferlik maliyet, geri ödeme, ek yatırımın karşılığı; ekran, rapor, Excel, API, asistan | Sayılar el hesabı ve bağımsız hesapla aynı, girilmeyen maliyet için sayı yok, bilerek konan hatalar yakalanır |
+
 ## Milestone eşleşmesi (master prompt §18)
 M1 Foundation = W1-BE+W2-AI iskeleti · M2 Layout+AI = W1-LR+W2-AI · M3 Spaghetti = W1-LR · M4 SimPy = W1-SIM · M5 Opt+Report = W2-OPT+W2-UI
