@@ -188,11 +188,12 @@ class ScenarioArg(Strict):
     agv_delta: int = Field(default=0, ge=-10, le=10)
     station_id: str | None = Field(default=None, description="Makine adedi değişecek istasyonun id'si.")
     machine_delta: int = Field(default=0, ge=-10, le=10, description="station_id istasyonuna eklenecek paralel makine.")
+    best_layout: bool = Field(default=False, description="true: son optimizasyonun en iyi yerleşimiyle dene.")
 
 
 class RunResourceScenariosArgs(_Base):
     scenarios: list[ScenarioArg] | None = Field(default=None, max_length=8,
-                                                description="Boşsa önerilen senaryolar (+1 kaynak, +1 darboğaz makinesi).")
+                                                description="Boşsa önerilen senaryolar (+1 kaynak, +1 darboğaz makinesi, varsa en iyi yerleşim).")
     replications: int = Field(default=20, ge=2, le=50)
 
 
@@ -462,6 +463,9 @@ def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> Handle
 
     pid, project = _project(ctx, a.project_id)
     if a.scenarios:
+        best = services.get_best_alternative(pid)
+        if best is None and any(x.best_layout for x in a.scenarios):
+            raise ToolError("NO_OPTIMIZATION", "Aktif yerleşim için kullanılabilir optimizasyon sonucu yok; önce optimize_factory_layout çağırın.")
         scs = []
         for i, x in enumerate(a.scenarios, 1):
             if x.machine_delta and not x.station_id:
@@ -469,10 +473,12 @@ def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> Handle
             veh = {v: n for v, n in ((VehicleType.OPERATOR, x.operator_delta), (VehicleType.FORKLIFT, x.forklift_delta),
                                      (VehicleType.AGV, x.agv_delta)) if n}
             stn = {x.station_id: x.machine_delta} if x.station_id and x.machine_delta else {}
-            if not veh and not stn:
-                raise ToolError("INVALID_ARGS", f"{i}. senaryoda adet değişikliği yok.")
-            scs.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, veh, stn), vehicle_delta=veh,
-                                        station_capacity_delta=stn))
+            if not veh and not stn and not x.best_layout:
+                raise ToolError("INVALID_ARGS", f"{i}. senaryoda değişiklik yok.")
+            alt = best if x.best_layout else None
+            label = alt.short_name if alt else None
+            scs.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, veh, stn, label), vehicle_delta=veh,
+                                        station_capacity_delta=stn, layout=alt.layout if alt else None, layout_label=label))
     else:
         scs = services.suggest_resource_scenarios(pid)
     if not scs:
@@ -484,6 +490,7 @@ def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> Handle
         "experiment_id": exp_id, "layout_id": exp.layout_id, "replications": a.replications,
         "baseline": {k: getattr(exp.baseline.kpis, k) for k in keep},
         "scenarios": [{"id": o.scenario.id, "name": o.scenario.name, "bottleneck_station_id": o.sim.bottleneck_station_id,
+                       "layout_change": _dump(o.layout_change) if o.layout_change else None,
                        "deltas": [_dump(d) for d in o.deltas if d.name in keep]} for o in exp.outcomes],
         "ranking": exp.ranking, "findings": exp.findings, "notes": exp.notes})
 
@@ -664,8 +671,8 @@ _SPECS = [
           "belirler; kayıtlı projeyi değiştirmez.", ConfigureSimulationArgs, _configure_sim),
     _spec("run_simpy_simulation", "SimPy simülasyonunu çalıştırır ve sonucu kaydeder.",
           RunSimulationArgs, _run_sim),
-    _spec("run_resource_scenarios", "Operatör, araç veya makine ekleme/çıkarma senaryolarını mevcut durumla aynı rastgele "
-          "akışlarla karşılaştırır (eşleştirilmiş %95 aralık). Projeyi değiştirmez.",
+    _spec("run_resource_scenarios", "Operatör, araç veya makine ekleme/çıkarma ve en iyi yerleşim senaryolarını mevcut durumla "
+          "aynı rastgele akışlarla karşılaştırır (eşleştirilmiş %95 aralık). Projeyi değiştirmez.",
           RunResourceScenariosArgs, _resource_scenarios),
     _spec("get_simulation_metrics", "Kayıtlı bir simülasyon koşusunun KPI'larını getirir.",
           GetSimulationMetricsArgs, _sim_metrics),

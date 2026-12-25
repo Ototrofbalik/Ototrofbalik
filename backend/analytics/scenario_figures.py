@@ -12,6 +12,7 @@ import textwrap
 import plotly.graph_objects as go
 
 from backend import theme
+from backend.analytics.number_format import signed
 from backend.schemas import Layout, PairedDelta, ScenarioExperiment
 from backend.spaghetti.chart import style_figure
 
@@ -32,13 +33,6 @@ def verdict(delta: PairedDelta) -> str:
 
 
 _COLOR = {BETTER: theme.BLUE, WORSE: theme.ALERT, UNCLEAR: theme.FOG}
-
-
-def signed(x: float, nd: int = 2) -> str:
-    """Türkçe ondalıklı, işaretli sayı (+3,66). Sıfıra yuvarlanan küçük fark bir basamak fazla yazılır."""
-    if x and not round(x, nd) and nd == 2:
-        nd = 3
-    return f"{x:+.{nd}f}".replace(".", ",")
 
 
 def throughput_figure(exp: ScenarioExperiment, layout: Layout) -> go.Figure:
@@ -79,6 +73,6 @@ def throughput_figure(exp: ScenarioExperiment, layout: Layout) -> go.Figure:
         margin={"l": 12, "r": 12, "t": _TOP, "b": _BOTTOM})
     style_figure(fig)
     fig.update_xaxes(range=[min(lows) - pad, max(highs) + pad], showgrid=True, fixedrange=True, nticks=7,
-                     title_text=f"Mevcut duruma göre fark (adet/saat)<br>Yerleşim: {html.escape(layout.name, quote=False)}")
+                     title_text=f"Mevcut duruma göre fark (adet/saat)<br>Mevcut yerleşim: {html.escape(layout.name, quote=False)}")
     fig.update_yaxes(range=[0, total], visible=False, fixedrange=True)
     return fig

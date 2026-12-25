@@ -36,7 +36,12 @@ from backend.schemas import (
     VehicleType,
     Workstation,
 )
-from backend.simulation.experiments import scenario_name
+from backend.simulation.experiments import (
+    OUTDATED_LAYOUT,
+    layout_effect_sentence,
+    layouts_outdated,
+    scenario_name,
+)
 from backend.spaghetti.chart import before_after_figure, heatmap_figure, layout_figure, spaghetti_figure
 from frontend import actions, ai_panel, hero, labels, state
 from frontend.state import Ctx
@@ -563,10 +568,14 @@ def optimization(ctx: Ctx) -> None:
         "Baseline D_total (m/sa)": round(d0, 1),
         "Taşınan istasyonlar": ", ".join(names.get(i, i) for i in a.moved_station_ids),
     } for a in o.alternatives], hide_index=True)
-    if any(a.sim is not None for a in o.alternatives):
-        best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
-        if not _scope_warning(ctx, best) and p.sim_config.replications == 1:
-            st.caption("Verim değerleri tek koşudan gelir; yerleşimler arasındaki farkın büyüklüğü bu rastgele akışa özeldir.")
+    best = next((a for a in o.alternatives if a.id == o.best_alternative_id), None)
+    if any(a.sim is not None for a in o.alternatives) and not _scope_warning(ctx, best) and p.sim_config.replications == 1:
+        st.caption("Verim değerleri tek koşudan gelir; yerleşimler arasındaki farkın büyüklüğü bu rastgele akışa özeldir.")
+    if best is not None and _alternatives(ctx):        # uygulanmış alternatif artık "yeni" değildir
+        ok, latest = state.guarded("Senaryo sonucu", services.get_latest_scenario_experiment, p.id, p.layout.id)
+        repeated = layout_effect_sentence(latest[1], best.layout) if ok and latest else None
+        st.caption(f"{labels.alt_label(best)}: {repeated}" if repeated else
+                   "Verim farkını tekrarlı koşularla ve %95 aralığıyla görmek için Scenario Comparison sayfasında yeni yerleşimi deneyin.")
     if o.rationale:
         with st.expander("Teknik gerekçe (optimizasyon motorunun açıklaması)"):
             st.write(tr_text(o.rationale))
@@ -597,9 +606,19 @@ def _occupancy_compare(before_sim, before_layout, after_sim, after_layout, key: 
         _chart(fig, key)
 
 
-def _scenario_form(p, has_sim: bool) -> tuple[bool, list[ResourceScenario], str | None, int]:
-    """(gönderildi mi, senaryolar, form hatası, tekrar). Öneriler işaretli gelir; adet farkı girildiyse
+def _alternatives(ctx: Ctx) -> list:
+    """Son optimizasyonun denenebilir alternatifleri; başka yerleşimden türetildiyse boş."""
+    if not ctx.opt or ctx.opt[1].baseline_layout_id != ctx.project.layout.id:
+        return []
+    return [a for a in ctx.opt[1].alternatives if a.moved_station_ids and a.validation.valid]
+
+
+def _scenario_form(ctx: Ctx) -> tuple[bool, list[ResourceScenario], str | None, int]:
+    """(gönderildi mi, senaryolar, form hatası, tekrar). Öneriler işaretli gelir; adet farkı veya yerleşim seçildiyse
     kullanıcının senaryosu da koşuya katılır."""
+    p = ctx.project
+    alts = {a.id: a for a in _alternatives(ctx)}
+    best_id = ctx.opt[1].best_alternative_id if alts else None
     ok, suggested = state.guarded("Senaryo önerisi", services.suggest_resource_scenarios, p.id)
     suggested = suggested if ok else []
     names = labels.station_names(p.layout)
@@ -607,8 +626,10 @@ def _scenario_form(p, has_sim: bool) -> tuple[bool, list[ResourceScenario], str 
         st.markdown("Denenecek senaryolar")
         picked = [s for s in suggested
                   if st.checkbox(s.name, value=True, key=f"sc_pick_{p.id}_{p.layout.id}_{s.name}")]
-        if not has_sim:
+        if ctx.sim is None:
             st.caption("Simülasyon çalıştırılınca darboğaz istasyonuna makine ekleme de önerilir.")
+        if not alts:
+            st.caption("Optimize çalıştırılınca bulunan yeni yerleşimler de denenebilir.")
         st.markdown("Kendi senaryonuz (mevcut adede göre fark; 0 = değişiklik yok)")
         resources = p.sim_config.resources
         c = st.columns(max(len(resources), 1))
@@ -623,26 +644,35 @@ def _scenario_form(p, has_sim: bool) -> tuple[bool, list[ResourceScenario], str 
                                  format_func=lambda i: f"{names[i]} (şu an {capacity[i]})",
                                  key=f"sc_station_{p.id}_{p.layout.id}")
         machines = int(c[1].number_input("Makine adedi farkı", value=0, step=1, key=f"sc_machines_{p.id}"))
-        reps = int(st.number_input("Tekrar sayısı", min_value=2, max_value=100, value=20, step=1, key="sc_reps",
-                                   help="Her senaryo bu kadar tekrar koşulur; çok tekrar aralığı daraltır."))
+        c = st.columns(2)
+        chosen = c[0].selectbox("Yerleşim", ["", *alts], disabled=not alts,
+                                format_func=lambda i: "Mevcut yerleşim" if not i else
+                                labels.alt_label(alts[i]) + (", en iyi" if i == best_id else ""),
+                                key=f"sc_layout_{p.id}_{ctx.opt[0] if alts else 0}")
+        reps = int(c[1].number_input("Tekrar sayısı", min_value=2, max_value=100, value=20, step=1, key="sc_reps",
+                                     help="Her senaryo bu kadar tekrar koşulur; çok tekrar aralığı daraltır."))
         sent = st.form_submit_button("Senaryoları çalıştır")
 
     if machines and station is None:
         return sent, [], "Makine adedi farkı girdiniz; istasyonu da seçin.", reps
     vehicles = {k: n for k, n in vehicle_delta.items() if n}
     stations = {station: machines} if machines else {}
+    alt = alts.get(chosen)
+    layout, label = (alt.layout, alt.short_name) if alt else (None, None)
     scenarios = list(picked)
     same = any({k: n for k, n in s.vehicle_delta.items() if n} == vehicles
-               and {k: n for k, n in s.station_capacity_delta.items() if n} == stations for s in scenarios)
-    if (vehicles or stations) and not same:
-        scenarios.append(ResourceScenario(id="custom", name=scenario_name(p, vehicles, stations),
-                                          vehicle_delta=vehicles, station_capacity_delta=stations))
-    error = None if scenarios else "En az bir senaryo işaretleyin veya kendi senaryonuzda bir adet farkı girin."
+               and {k: n for k, n in s.station_capacity_delta.items() if n} == stations and s.layout == layout for s in scenarios)
+    if (vehicles or stations or alt) and not same:
+        scenarios.append(ResourceScenario(id="custom", name=scenario_name(p, vehicles, stations, label), vehicle_delta=vehicles,
+                                          station_capacity_delta=stations, layout=layout, layout_label=label))
+    error = None if scenarios else "En az bir senaryo işaretleyin veya kendi senaryonuzda bir fark girin."
     return sent, scenarios, error, reps
 
 
-def _scenario_results(exp, layout) -> None:
+def _scenario_results(exp, layout, alternatives: list) -> None:
     _section("Bulgular", 24)
+    if layouts_outdated(exp, alternatives):
+        st.warning(f"{OUTDATED_LAYOUT} Senaryoları yeniden çalıştırın.")
     st.markdown("\n".join(f"- {f}" for f in exp.findings))
     ok, fig = state.guarded("Senaryo grafiği", throughput_figure, exp, layout)
     if ok:
@@ -657,10 +687,10 @@ def _scenario_results(exp, layout) -> None:
 def _resource_scenarios(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
-    _section("Kaynak senaryoları", 0)
-    st.write("Operatör, araç veya makine eklemenin verime etkisini mevcut durumla aynı rastgelelikle karşılaştırır. "
-             "Proje ayarları ve yerleşim değişmez.")
-    sent, scenarios, error, reps = _scenario_form(p, ctx.sim is not None)
+    _section(builder.SCENARIO_TITLE, 0)
+    st.write("Operatör, araç veya makine eklemenin ya da yeni bir yerleşimin verime etkisini mevcut durumla aynı rastgelelikle "
+             "karşılaştırır. Proje ayarları ve kayıtlı yerleşim değişmez.")
+    sent, scenarios, error, reps = _scenario_form(ctx)
     if sent:
         if error:
             st.error(error)
@@ -674,7 +704,7 @@ def _resource_scenarios(ctx: Ctx) -> None:
     if ok and latest is None:
         st.caption("Bu yerleşim için henüz senaryo sonucu yok.")
     elif ok:
-        _scenario_results(latest[1], p.layout)
+        _scenario_results(latest[1], p.layout, _alternatives(ctx))
 
 
 def scenario_comparison(ctx: Ctx) -> None:
@@ -789,7 +819,7 @@ def reports(ctx: Ctx) -> None:
     if ctx.opt is None:
         st.caption("Optimizasyon sonucu yok: ilgili bölümler 'çalıştırılmadı' olarak yazılır.")
     if services.get_latest_scenario_experiment(p.id, p.layout.id) is None:
-        st.caption("Kaynak senaryosu deneyi yok: rapor bu bölüme 'çalıştırılmadı' yazar. "
+        st.caption("Senaryo deneyi yok: rapor bu bölüme 'çalıştırılmadı' yazar. "
                    "Scenario Comparison sayfasından çalıştırabilirsiniz.")
     if st.button("Rapor üret", key="rep_go", disabled=not fmts):
         if state.generate_report(p.id, fmts, ai_text):

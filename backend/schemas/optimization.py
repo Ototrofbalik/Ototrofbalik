@@ -39,6 +39,11 @@ class LayoutAlternative(Strict):
     distance_reduction_pct: float          # baseline'a göre (flow.total_distance)
     moved_station_ids: list[str]
 
+    @property
+    def short_name(self) -> str:
+        """'Alternatif 2: Yerel arama — ...' -> 'Alternatif 2'."""
+        return self.name.split(":", 1)[0]
+
 
 class OptimizationResult(Strict):
     baseline_layout_id: str

@@ -58,6 +58,7 @@ from backend.schemas import (
     ScenarioOutcome,
     SimResult,
 )
+from backend.simulation.experiments import OUTDATED_LAYOUT, layout_effect_sentence, layouts_outdated
 from backend.spaghetti.chart import (
     before_after_figure,
     heatmap_figure,
@@ -218,21 +219,24 @@ def verdict_of(d: Any) -> str:
     return {True: "iyileşme", False: "kötüleşme", None: "belirsiz"}[d.better]
 
 
-NO_EXPERIMENT = ("Kaynak senaryosu deneyi çalıştırılmadı: bu yerleşim için kayıtlı deney yok. "
+SCENARIO_TITLE = "Kaynak ve yerleşim senaryoları"
+NO_EXPERIMENT = ("Senaryo deneyi çalıştırılmadı: bu yerleşim için kayıtlı deney yok. "
                  "Sonuç tahmin edilmez.")
 
 
-def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, figs: dict[str, dict]) -> dict:
-    block: dict[str, Any] = {"id": "resource_scenarios", "title": "Kaynak senaryoları", "paragraphs": [],
+def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, alternatives: list[LayoutAlternative],
+                    figs: dict[str, dict]) -> dict:
+    block: dict[str, Any] = {"id": "resource_scenarios", "title": SCENARIO_TITLE, "paragraphs": [],
                              "bullets": [], "tables": [], "figures": [], "notes": [], "figures_first": True}
-    if exp is None or exp.layout_id != layout.id:
+    if exp is None:
         block["paragraphs"] = [NO_EXPERIMENT]
         return block
-    figs["scenarios"] = {"caption": "Kaynak senaryoları: verim farkı ve %95 aralık",
+    figs["scenarios"] = {"caption": "Senaryolar: verim farkı ve %95 aralık",
                          "fig": throughput_figure(exp, layout)}
     table = _table("scenarios", "Senaryo sonuçları", SCENARIO_COLUMNS, scenario_rows(exp, layout))
     table["xl"] = _scenario_numeric(exp, layout)
-    block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=list(exp.notes))
+    outdated = [OUTDATED_LAYOUT] if layouts_outdated(exp, alternatives) else []
+    block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=[*outdated, *exp.notes])
     return block
 
 
@@ -243,6 +247,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     opt=None: optimizasyon çalıştırılmadı (Önerilen Yerleşim / Karşılaştırma bölümleri bunu açıkça söyler).
     """
     layout = project.layout
+    if experiment is not None and experiment.layout_id != layout.id:
+        experiment = None                    # başka yerleşimin deneyi bu raporda kullanılmaz
     figs: dict[str, dict] = {}
     notes_global: list[str] = []
     if baseline_sim.layout_id != layout.id:
@@ -493,10 +499,12 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         figs["heatmap_compare"] = {
             "caption": f"Saatlik doluluk: mevcut / {best.name} (ortak renk ölçeği)",
             "fig": time_grid_compare_figure(util_grid, compare_grid, ("Mevcut", best.name))}
+        repeated = layout_effect_sentence(experiment, best.layout)
         sections.append(_section(10, "scenario_comparison", paragraphs=[
             f"Mevcut durum: {comparison.baseline_id}; senaryo: {comparison.scenario_id}. Aynı seed (CRN): "
             f"{'evet' if comparison.same_seed else 'HAYIR'}; seed {comparison.seed}; "
-            f"replikasyon {comparison.replications}."] + [tr_text(n) for n in comparison.notes], tables=[
+            f"replikasyon {comparison.replications}."] + [tr_text(n) for n in comparison.notes]
+            + ([f"Aynı yerleşimin {repeated} Ayrıntı: {SCENARIO_TITLE}."] if repeated else []), tables=[
             _table("comparison", "KPI karşılaştırması",
                    ["KPI", "birim", "mevcut", "senaryo", "fark", "fark %", "daha iyi"],
                    [[kpi_label(d.name), d.unit, d.baseline, d.scenario, d.delta_abs, d.delta_pct,
@@ -504,7 +512,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                    internal=[d.name for d in comparison.deltas])],
             figures=["kpi_deltas", "heatmap_compare"]))
 
-    sections[-1]["sub"] = _scenario_block(experiment, layout, figs)
+    sections[-1]["sub"] = _scenario_block(experiment, layout, opt.alternatives if opt else [], figs)
 
     # 11 --------------------------------------------------------------- İyileştirme KPI'ları
     if comparison is None:
@@ -575,11 +583,11 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                  ["Alternatifler simüle edildi", oc.simulate_alternatives]]
     if comparison is not None:
         meth += [["Karşılaştırma seed", comparison.seed], ["Ortak rastgele sayı (CRN)", comparison.same_seed]]
-    if experiment is not None and experiment.layout_id == layout.id:
+    if experiment is not None:
         seed0 = experiment.baseline.sim.seed
-        meth += [["Kaynak senaryosu tekrar sayısı", experiment.config.replications],
-                 ["Kaynak senaryosu seed aralığı", f"{seed0}–{seed0 + experiment.config.replications - 1}"],
-                 ["Kaynak senaryosu işlem süresi", variability_label(experiment.config.processing_variability.split("(")[0])]]
+        meth += [["Senaryo tekrar sayısı", experiment.config.replications],
+                 ["Senaryo seed aralığı", f"{seed0}–{seed0 + experiment.config.replications - 1}"],
+                 ["Senaryo işlem süresi", variability_label(experiment.config.processing_variability.split("(")[0])]]
     sections.append(_section(14, "methodology", paragraphs=[
         "Aynı proje, aynı seed ve parametrelerle simülasyon ve rotalama yeniden çalıştırıldığında aynı sonuçlar "
         "elde edilir. Hesaplamalar domain modüllerinde yapılır; rapor yalnız bu sonuçları sunar.",

@@ -7,13 +7,16 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from backend import services
+from backend.analytics.number_format import signed
 from backend.database.session import configure_database
 from backend.reporting import builder
 from backend.schemas import OptimizationConfig
+from backend.simulation.experiments import layout_effect
 from frontend import state as fstate
 
 APP = str(Path(__file__).resolve().parent.parent / "frontend" / "streamlit_app.py")
 PID = "demo-project"
+QUICK = OptimizationConfig(iterations=20, simulate_alternatives=False)
 
 
 @pytest.fixture()
@@ -160,6 +163,98 @@ def test_simulation_page_empty_travel(app):
     assert services.get_latest_sim(PID).config.empty_travel is False
     assert not any(m.label.startswith("Boş seyir") for m in app.metric)        # modellenmediyse gösterilmez
     assert any("boş seyir" in i.value for i in app.info)
+
+
+def _layout_box(at):
+    return next(s for s in at.selectbox if s.label == "Yerleşim")
+
+
+def _only_custom(at, reps=2):
+    for c in [c for c in at.checkbox if c.key.startswith("sc_pick_")]:
+        c.uncheck()
+    at.number_input(key="sc_reps").set_value(reps)
+
+
+def test_best_layout_is_offered_and_compared_side_by_side(app):
+    assert "Optimize çalıştırılınca" in _text(app) and _layout_box(app).disabled
+    services.run_optimization_for(PID, QUICK)
+    _click(app, "top_sim")
+    name = f"Yeni yerleşim ({services.get_best_alternative(PID).short_name})"
+    assert "Optimize çalıştırılınca" not in _text(app) and not _layout_box(app).disabled
+    assert next(c for c in app.checkbox if c.label == name).value is True
+    app.number_input(key="sc_reps").set_value(4)
+    _run(app)
+    assert not app.error
+    exp = _latest()[1]
+    rows = _rows(app)
+    assert rows == builder.scenario_rows(exp, services.get_layout(PID))
+    d = layout_effect(exp, services.get_best_alternative(PID).layout)
+    assert signed(d.mean) in next(r for r in rows if r[0] == name)[2]
+    assert any(f"{name} seçeneğine göre" in f or f"{name} seçeneği" in f or "anlamlı fark yok" in f for f in exp.findings)
+    assert "taşımanın maliyeti" in _text(app)
+    assert len(services.list_layout_versions(PID)) == 1                       # yerleşim kaydedilmez
+
+
+def test_custom_scenario_can_use_any_alternative(app):
+    _, o = services.run_optimization_for(PID, QUICK)
+    app.run()
+    other = next(a for a in o.alternatives if a.id != o.best_alternative_id)
+    _only_custom(app)
+    _layout_box(app).set_value(other.id)
+    app.number_input(key=f"sc_delta_{PID}_operator").set_value(1)
+    _run(app)
+    assert not app.error
+    out = _latest()[1].outcomes
+    assert [x.scenario.name for x in out] == [f"+1 operatör, yeni yerleşim ({other.short_name})"]
+    assert out[0].scenario.layout == other.layout and out[0].scenario.vehicle_delta
+
+
+def test_custom_duplicate_of_layout_suggestion_runs_once(app):
+    services.run_optimization_for(PID, QUICK)
+    app.run()
+    app.number_input(key="sc_reps").set_value(2)
+    _layout_box(app).set_value(services.get_best_alternative(PID).id)
+    _run(app)
+    names = [x.scenario.name for x in _latest()[1].outcomes]
+    assert len(names) == len(set(names)) and sum(n.startswith("Yeni yerleşim") for n in names) == 1
+
+
+def test_result_of_an_older_optimization_is_flagged(app):
+    oid, o = services.run_optimization_for(PID, QUICK)
+    app.run()
+    app.number_input(key="sc_reps").set_value(2)
+    _run(app)
+    assert not any("önceki bir optimizasyondan" in w.value for w in app.warning)
+    a = next(x for x in o.alternatives if x.id == o.best_alternative_id)
+    st = a.layout.workstations                                                 # aynı kimlik, başka yerleşim
+    moved = a.model_copy(update={"layout": a.layout.model_copy(update={"workstations": [
+        st[0].model_copy(update={"x": st[0].x + 0.1}), *st[1:]]})})
+    services.save_optimization(PID, o.model_copy(update={"alternatives": [moved], "best_alternative_id": a.id}))
+    app.run()
+    assert any("önceki bir optimizasyondan" in w.value for w in app.warning)
+
+
+def test_optimization_page_shows_effect_from_repeated_runs(app):
+    services.run_optimization_for(PID, OptimizationConfig(iterations=20))
+    _click(app, "top_sim")
+    _page(app, "Optimization")
+    assert "Scenario Comparison sayfasında yeni yerleşimi deneyin" in _text(app)
+    _page(app, "Scenario Comparison")
+    app.number_input(key="sc_reps").set_value(4)
+    _run(app)
+    _page(app, "Optimization")
+    d = layout_effect(_latest()[1], services.get_best_alternative(PID).layout)
+    assert (f"4 tekrarlı denemede verim farkı {signed(d.mean)} adet/saat (%95 aralık {signed(d.lo)} ile {signed(d.hi)})") in _text(app)
+    assert "yeni yerleşimi deneyin" not in _text(app)
+
+
+def test_applied_layout_is_no_longer_offered_as_new(app):
+    oid, o = services.run_optimization_for(PID, QUICK)
+    services.apply_optimization_alternative(PID, oid, o.best_alternative_id)   # artık mevcut durum bu yerleşim
+    app.run()
+    assert not any("yeni yerleşim" in c.label.lower() for c in app.checkbox) and _layout_box(app).disabled
+    _page(app, "Optimization")
+    assert "yeni yerleşimi deneyin" not in _text(app)
 
 
 def test_runs_with_different_scope_are_not_called_an_improvement(app):

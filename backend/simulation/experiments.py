@@ -1,4 +1,4 @@
-"""[Master Architect] Kaynak senaryosu deneyi: "bir operatör / araç / makine eklersem ne olur?"
+"""[Master Architect] Senaryo deneyi: "bir operatör / araç / makine eklersem ya da yerleşimi değiştirirsem ne olur?"
 
 Her senaryo, mevcut durumla AYNI seed'lerle (CRN) n replikasyon koşulur. Fark, replikasyon çiftleri üzerinden
 eşleştirilmiş t aralığıyla verilir; böylece varış rastgeleliği iki taraftan birden düşer.
@@ -11,7 +11,14 @@ import numpy as np
 from scipy import stats as sp_stats
 
 from backend.analytics.bottleneck import _KPI_META, SATURATED_UTIL
+from backend.analytics.number_format import signed
+from backend.layout.validation import validate_layout
+from backend.routing.engine import compute_flow_metrics, compute_routes, derive_flow_edges
 from backend.schemas import (
+    IssueSeverity,
+    Layout,
+    LayoutAlternative,
+    LayoutChange,
     PairedDelta,
     Project,
     ResourceScenario,
@@ -26,32 +33,65 @@ from backend.schemas import (
 from backend.simulation.engine import VEHICLE_TR, SimulationError, _validate, run_simulation
 
 
-def scenario_name(project: Project, vehicle_delta: dict[VehicleType, int], station_delta: dict[str, int]) -> str:
-    """Örn. '+1 operatör, +1 makine (Drilling)'."""
+def scenario_name(project: Project, vehicle_delta: dict[VehicleType, int], station_delta: dict[str, int],
+                  layout_label: str | None = None) -> str:
+    """Örn. '+1 operatör, +1 makine (Drilling)' veya '+1 operatör, yeni yerleşim (Alternatif 2)'."""
     names = {w.id: w.name for w in project.layout.workstations}
     parts = [f"{n:+d} {VEHICLE_TR[v]}" for v, n in vehicle_delta.items() if n]
     parts += [f"{n:+d} makine ({names.get(s, s)})" for s, n in station_delta.items() if n]
+    if layout_label:
+        parts.append(f"{'yeni' if parts else 'Yeni'} yerleşim ({layout_label})")
     return ", ".join(parts)
 
 
-def suggest_scenarios(project: Project, baseline: SimResult | None = None) -> list[ResourceScenario]:
+def suggest_scenarios(project: Project, baseline: SimResult | None = None,
+                      best: LayoutAlternative | None = None) -> list[ResourceScenario]:
     """Başlangıç önerisi: her kaynak türüne +1; simülasyon varsa darboğaz istasyonuna +1 makine ve
-    bununla en dolu kaynağın birlikte artırılması. Sonuç vaat etmez; yalnız denenecek seçenekleri kurar."""
+    bununla en dolu kaynağın birlikte artırılması. `best` (optimizasyonun en iyi alternatifi) verilirse yeni yerleşim
+    tek başına ve en dolu kaynakla birlikte. Sonuç vaat etmez; yalnız denenecek seçenekleri kurar."""
     combos: list[tuple[dict[VehicleType, int], dict[str, int]]] = [
         ({r.vehicle: 1}, {}) for r in project.sim_config.resources if r.count > 0]
+    top = max(baseline.resources, key=lambda r: r.utilization) if baseline and baseline.resources else None
     ids = {w.id for w in project.layout.workstations}
     bid = baseline.bottleneck_station_id if baseline else None
     if bid in ids:
         combos.append(({}, {bid: 1}))
-        if baseline.resources:
-            top = max(baseline.resources, key=lambda r: r.utilization)
+        if top:
             combos.append(({top.vehicle: 1}, {bid: 1}))
-    return [ResourceScenario(id=f"sc-{i}", name=scenario_name(project, v, s), vehicle_delta=v, station_capacity_delta=s)
-            for i, (v, s) in enumerate(combos, 1)]
+    plain = len(combos)
+    if best is not None:
+        combos.append(({}, {}))
+        if top:
+            combos.append(({top.vehicle: 1}, {}))
+    out = []
+    for i, (v, s) in enumerate(combos, 1):
+        label = best.short_name if best is not None and i > plain else None
+        out.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, v, s, label), vehicle_delta=v, station_capacity_delta=s,
+                                    layout=best.layout if best is not None and label else None, layout_label=label))
+    return out
+
+
+def _check_layout(current: Layout, sc: ResourceScenario) -> Layout:
+    """Yeni yerleşim geçerli olmalı ve istasyonların yalnız yerini/yönünü değiştirmeli; yoksa etki yerleşime yazılamaz."""
+    assert sc.layout is not None
+
+    def fixed_part(lay: Layout) -> dict[str, dict]:
+        return {w.id: w.model_dump(exclude={"x", "y", "rotation"}) for w in lay.workstations}
+
+    a, b = fixed_part(current), fixed_part(sc.layout)
+    diff = sorted(i for i in a.keys() | b.keys() if a.get(i) != b.get(i))
+    if diff:
+        raise SimulationError(f"Senaryo '{sc.name}': yeni yerleşim istasyonların konumu dışında da farklı ({', '.join(diff)}); "
+                              "etkisi ayrılamaz.")
+    errors = [i.message for i in validate_layout(sc.layout).issues if i.severity == IssueSeverity.ERROR]
+    if errors:
+        raise SimulationError(f"Senaryo '{sc.name}': yerleşim geçersiz. {errors[0]}")
+    return sc.layout
 
 
 def apply_scenario(project: Project, sc: ResourceScenario) -> Project:
-    """Senaryo adetleri uygulanmış proje kopyası (girdi değişmez). Geçersiz adet => SimulationError."""
+    """Senaryo adetleri ve yerleşimi uygulanmış proje kopyası (girdi değişmez). Geçersiz adet/yerleşim => SimulationError."""
+    layout = project.layout if sc.layout is None else _check_layout(project.layout, sc)
     resources = []
     known = {r.vehicle for r in project.sim_config.resources}
     for v, n in sc.vehicle_delta.items():
@@ -67,13 +107,13 @@ def apply_scenario(project: Project, sc: ResourceScenario) -> Project:
     if unknown:
         raise SimulationError(f"Senaryo '{sc.name}': bilinmeyen istasyon {unknown}.")
     stations = []
-    for w in project.layout.workstations:
+    for w in layout.workstations:
         c = w.capacity + sc.station_capacity_delta.get(w.id, 0)
         if c < 1:
             raise SimulationError(f"Senaryo '{sc.name}': {w.name} makine adedi {c} olamaz.")
         stations.append(w.model_copy(update={"capacity": c}))
     return project.model_copy(update={
-        "layout": project.layout.model_copy(update={"workstations": stations}),
+        "layout": layout.model_copy(update={"workstations": stations}),
         "sim_config": project.sim_config.model_copy(update={"resources": resources})})
 
 
@@ -106,7 +146,8 @@ def paired_deltas(base: SimResult, scen: SimResult) -> list[PairedDelta]:
 
 
 def run_scenario_experiment(project: Project, routes: RouteSet, config: ScenarioExperimentConfig) -> ScenarioExperiment:
-    """Mevcut durum + her senaryo. Rotalar ortaktır (yerleşim değişmez). Kayıt yazmaz."""
+    """Mevcut durum + her senaryo. `routes` mevcut yerleşimindir; yeni yerleşimli senaryonun rotaları burada hesaplanır.
+    Kayıt yazmaz."""
     ids = [s.id for s in config.scenarios]
     if len(set(ids)) != len(ids):
         raise SimulationError("Senaryo kimlikleri benzersiz olmalıdır.")
@@ -115,32 +156,74 @@ def run_scenario_experiment(project: Project, routes: RouteSet, config: Scenario
     def cfg(p: Project) -> SimConfig:
         return p.sim_config.model_copy(update=upd)
 
-    def sim(p: Project) -> SimResult:
-        return run_simulation(p, routes, cfg(p), record_events=False)
+    def sim(p: Project, rs: RouteSet) -> SimResult:
+        return run_simulation(p, rs, cfg(p), record_events=False)
+
+    edges = project.flow_edges or derive_flow_edges(project)
+
+    def distance(p: Project, rs: RouteSet) -> float:
+        return compute_flow_metrics(p.layout, edges, rs, project).total_distance_m_per_hour
 
     variants = []
     for sc in config.scenarios:              # hatalı senaryo hiçbir koşu başlamadan, adıyla bildirilir
         p = apply_scenario(project, sc)
         try:
-            _validate(p, routes, cfg(p))
-        except SimulationError as exc:
+            rs = routes if sc.layout is None else compute_routes(p.layout, edges, routes.mode)
+            _validate(p, rs, cfg(p))
+            change = None if sc.layout is None else LayoutChange(
+                moved_station_ids=_moved(project.layout, sc.layout),
+                baseline_distance_m_per_hour=distance(project, routes), distance_m_per_hour=distance(p, rs))
+        except ValueError as exc:            # SimulationError ve UnreachableFlowError
             raise SimulationError(f"Senaryo '{sc.name}': {exc}") from exc
-        variants.append(p)
+        variants.append((p, rs, change))
 
-    base = sim(project)
+    base = sim(project, routes)
     outcomes = []
-    for sc, p in zip(config.scenarios, variants, strict=True):
-        r = sim(p)
-        outcomes.append(ScenarioOutcome(scenario=sc, sim=r, deltas=paired_deltas(base, r)))
+    for sc, (p, rs, change) in zip(config.scenarios, variants, strict=True):
+        r = sim(p, rs)
+        outcomes.append(ScenarioOutcome(scenario=sc, sim=r, deltas=paired_deltas(base, r), layout_change=change))
     ranked = sorted(outcomes, key=lambda o: -o.delta("throughput_per_hour").mean)
     return ScenarioExperiment(
         project_id=project.id, layout_id=project.layout.id, config=config, baseline=ScenarioOutcome(scenario=None, sim=base),
         outcomes=outcomes, ranking=[o.scenario.id for o in ranked],
-        findings=_findings(project, base, ranked), notes=_notes(project, config, base))
+        findings=_findings(project, base, ranked), notes=_notes(config, base, outcomes))
 
 
-def _tr(x: float, nd: int = 2, sign: bool = False) -> str:
-    return f"{x:{'+' if sign else ''}.{nd}f}".replace(".", ",")
+def _moved(old: Layout, new: Layout) -> list[str]:
+    at = {w.id: (w.x, w.y, w.rotation) for w in old.workstations}
+    return sorted(w.id for w in new.workstations if at.get(w.id) != (w.x, w.y, w.rotation))
+
+
+def layout_effect(exp: ScenarioExperiment, layout: Layout) -> PairedDelta | None:
+    """Kaynak eklemeden yalnız BU yerleşimin verim farkı; deneyde birebir aynı yerleşim yoksa None."""
+    return next((o.delta("throughput_per_hour") for o in exp.outcomes
+                 if o.scenario.layout == layout and not o.scenario.changes_resources), None)
+
+
+def layout_effect_sentence(exp: ScenarioExperiment | None, layout: Layout) -> str | None:
+    """Tek koşudan gelen yerleşim farkının yanına yazılacak tekrarlı sonuç; bu yerleşim denenmediyse None."""
+    d = layout_effect(exp, layout) if exp else None
+    if exp is None or d is None:
+        return None
+    return (f"{exp.config.replications} tekrarlı denemede verim farkı {signed(d.mean)} adet/saat ({_range(d)})"
+            + ("." if d.significant else "; fark istatistiksel olarak belirsiz."))
+
+
+OUTDATED_LAYOUT = "Bu sonuçtaki yeni yerleşim önceki bir optimizasyondan geliyor; güncel alternatiflerle aynı değil."
+
+
+def layouts_outdated(exp: ScenarioExperiment, alternatives: list[LayoutAlternative]) -> bool:
+    """Deneydeki yeni yerleşimlerden biri güncel alternatiflerin hiçbiriyle birebir aynı değilse True."""
+    current = [a.layout for a in alternatives]
+    return any(o.scenario.layout is not None and o.scenario.layout not in current for o in exp.outcomes)
+
+
+def _tr(x: float, nd: int = 2) -> str:
+    return f"{x:.{nd}f}".replace(".", ",")
+
+
+def _range(d: PairedDelta) -> str:
+    return f"%95 aralık {signed(d.lo)} ile {signed(d.hi)}"
 
 
 def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) -> list[str]:
@@ -151,11 +234,10 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
             out.append(f"Mevcut durumda {VEHICLE_TR[r.vehicle]} doluluğu %{_tr(r.utilization * 100, 0)}: kısıt bu kaynakta olabilir.")
     top = ranked[0].delta("throughput_per_hour")
     if top.significant and top.mean > 0:
-        out.append(f"Verimi en çok artıran: {ranked[0].scenario.name} ({_tr(top.mean, sign=True)} adet/saat, "
-                   f"%95 aralık {_tr(top.lo, sign=True)} ile {_tr(top.hi, sign=True)}).")
+        out.append(f"Verimi en çok artıran: {ranked[0].scenario.name} ({signed(top.mean)} adet/saat, {_range(top)}).")
     else:
         out.append("Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı.")
-    out.extend(_leaner(ranked) + _machine_does_not_help(names, base, ranked))
+    out.extend(_leaner(ranked) + _layout_findings(ranked) + _machine_does_not_help(names, base, ranked))
     flat = [o.scenario.name for o in ranked if not o.delta("throughput_per_hour").significant]
     if flat:
         out.append(f"Verimde anlamlı fark yok: {'; '.join(flat)}.")
@@ -169,22 +251,67 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
 
 
 def _size(o: ScenarioOutcome) -> int:
-    return sum(abs(n) for n in (*o.scenario.vehicle_delta.values(), *o.scenario.station_capacity_delta.values()))
+    sc = o.scenario
+    return sum(abs(n) for n in (*sc.vehicle_delta.values(), *sc.station_capacity_delta.values())) + (sc.layout is not None)
 
 
 def _leaner(ranked: list[ScenarioOutcome], share: float = 0.8) -> list[str]:
-    """En iyi senaryo birden çok ekleme içeriyorsa: kazancın en az %80'ini veren daha küçük senaryo var mı?"""
+    """En iyi senaryo birden çok değişiklik içeriyorsa: kazancın en az %80'ini veren daha küçük senaryo var mı?
+    Yerleşim değişikliği (birçok istasyonun taşınması) yalnız en iyi senaryonun da parçasıysa "daha az" sayılır."""
     best = ranked[0].delta("throughput_per_hour")
     if not (best.significant and best.mean > 0):
         return []
-    small = [o for o in ranked[1:] if _size(o) < _size(ranked[0]) and (d := o.delta("throughput_per_hour")).significant
+    small = [o for o in ranked[1:] if _size(o) < _size(ranked[0])
+             and (o.scenario.layout is None or o.scenario.layout == ranked[0].scenario.layout) and (d := o.delta("throughput_per_hour")).significant
              and d.mean >= share * best.mean]
     if not small:
         return []
     o = min(small, key=lambda x: (_size(x), -x.delta("throughput_per_hour").mean))
     d = o.delta("throughput_per_hour")
-    return [f"Daha az eklemeyle: {o.scenario.name} tek başına bu artışın %{_tr(d.mean / best.mean * 100, 0)} kadarını sağlıyor "
-            f"({_tr(d.mean, sign=True)} adet/saat)."]
+    return [f"Daha az değişiklikle: {o.scenario.name} tek başına bu artışın %{_tr(d.mean / best.mean * 100, 0)} kadarını sağlıyor "
+            f"({signed(d.mean)} adet/saat)."]
+
+
+def _pair(a: ScenarioOutcome, b: ScenarioOutcome) -> PairedDelta:
+    """b - a verim farkı; iki senaryo da aynı seed'lerle koştuğu için doğrudan eşleştirilir."""
+    return next(d for d in paired_deltas(a.sim, b.sim) if d.name == "throughput_per_hour")
+
+
+def _layout_findings(ranked: list[ScenarioOutcome]) -> list[str]:
+    """Yeni yerleşimin mesafe etkisi, tek kaynak eklemeyle yan yana farkı ve kaynak ekliyken ek katkısı."""
+    out: list[str] = []
+    seen: list[Layout] = []
+    for o in ranked:
+        c, lay = o.layout_change, o.scenario.layout
+        if c is None or lay is None or lay in seen:
+            continue
+        seen.append(lay)
+        label = o.scenario.layout_label or lay.name
+        if c.baseline_distance_m_per_hour > 0:
+            pct = (c.baseline_distance_m_per_hour - c.distance_m_per_hour) / c.baseline_distance_m_per_hour * 100
+            out.append(f"Yeni yerleşim ({label}) yüklü taşıma mesafesini %{_tr(abs(pct), 0)} {'azaltıyor' if pct >= 0 else 'artırıyor'} "
+                       f"({_tr(c.baseline_distance_m_per_hour, 0)} m/saatten {_tr(c.distance_m_per_hour, 0)} m/saate); "
+                       f"{len(c.moved_station_ids)} istasyon yer değiştiriyor.")
+    alone = next((o for o in ranked if o.scenario.layout is not None and not o.scenario.changes_resources), None)
+    single = next((o for o in ranked if o.scenario.layout is None and _size(o) == 1), None)
+    if alone and single and any((d := o.delta("throughput_per_hour")).significant and d.mean > 0 for o in (alone, single)):
+        d = _pair(alone, single)
+        if d.significant:
+            win, lose = (single, alone) if d.mean > 0 else (alone, single)
+            d = _pair(lose, win)
+            out.append(f"{win.scenario.name} seçeneği, {lose.scenario.name} seçeneğine göre saatte {_tr(d.mean)} adet daha fazla "
+                       f"üretiyor ({_range(d)}).")
+        else:
+            out.append(f"{single.scenario.name} ile {alone.scenario.name} arasında verim açısından anlamlı fark yok.")
+    for o in ranked:
+        sc = o.scenario
+        same = next((x for x in ranked if sc.layout is not None and sc.changes_resources and x.scenario.layout is None
+                     and (x.scenario.vehicle_delta, x.scenario.station_capacity_delta) == (sc.vehicle_delta, sc.station_capacity_delta)), None)
+        if same:
+            d, label = _pair(same, o), sc.layout_label or sc.layout.name
+            out.append(f"{same.scenario.name} varken yeni yerleşimin ({label}) " + (
+                f"ek katkısı {signed(d.mean)} adet/saat ({_range(d)})." if d.significant else "verime anlamlı ek katkısı yok."))
+    return out
 
 
 def _machine_does_not_help(names: dict[str, str], base: SimResult, ranked: list[ScenarioOutcome]) -> list[str]:
@@ -192,13 +319,13 @@ def _machine_does_not_help(names: dict[str, str], base: SimResult, ranked: list[
     bid = base.bottleneck_station_id
     for o in ranked:
         d, sc = o.delta("throughput_per_hour"), o.scenario
-        only_machine = not any(sc.vehicle_delta.values()) and {s for s, n in sc.station_capacity_delta.items() if n > 0} == {bid}
+        only_machine = sc.layout is None and not any(sc.vehicle_delta.values()) and {s for s, n in sc.station_capacity_delta.items() if n > 0} == {bid}
         if bid and only_machine and not (d.significant and d.mean > 0):
             return [f"Darboğaz görünen {names.get(bid, bid)} istasyonuna tek başına makine eklemek verimi artırmıyor."]
     return []
 
 
-def _notes(project: Project, config: ScenarioExperimentConfig, base: SimResult) -> list[str]:
+def _notes(config: ScenarioExperimentConfig, base: SimResult, outcomes: list[ScenarioOutcome]) -> list[str]:
     seed = base.seed
     out = [f"{config.replications} tekrar, seed {seed}–{seed + config.replications - 1}; her senaryo mevcut durumla aynı "
            "varış ve işlem süresi akışını kullanır. Aralıklar eşleştirilmiş %95 t aralığıdır (senaryo başına; "
@@ -208,7 +335,11 @@ def _notes(project: Project, config: ScenarioExperimentConfig, base: SimResult) 
                    "tek koşudan bu yüzden farklı olabilir.")
     if any(any(s.station_capacity_delta.values()) for s in config.scenarios):
         out.append("Eklenen makine aynı istasyonda paralel çalışır; kapladığı alan yerleşimde kontrol edilmez.")
+    if any(s.layout is not None for s in config.scenarios):
+        out.append("Yeni yerleşimde istasyonları taşımanın maliyeti ve taşıma sırasındaki üretim duruşu hesaba katılmaz.")
     out.append("Yatırım ve işçilik maliyeti hesaba katılmaz; verim artışı tek başına yatırım gerekçesi değildir.")
     out.append(f"Modellenmeyenler: {', '.join(base.not_modelled)}.")
-    out.extend(n for n in base.notes if n.startswith("Boş dönüş rotası bulunamadı"))
+    missing = "Boş dönüş rotası bulunamadı"
+    out.extend(n for n in base.notes if n.startswith(missing))
+    out.extend(f"{o.scenario.name}: {n}" for o in outcomes if o.scenario.layout is not None for n in o.sim.notes if n.startswith(missing))
     return out

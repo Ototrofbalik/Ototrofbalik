@@ -91,7 +91,7 @@ def test_findings_name_the_leaner_option_and_useless_machine(demo):
     t = {o.scenario.name: o.delta("throughput_per_hour") for o in e.outcomes}
     both, op, drill = t["+1 operatör, +1 makine (Drilling)"], t["+1 operatör"], t["+1 makine (Drilling)"]
     assert both.mean > op.mean >= 0.8 * both.mean and not (drill.significant and drill.mean > 0)
-    lean = next(f for f in e.findings if f.startswith("Daha az eklemeyle"))
+    lean = next(f for f in e.findings if f.startswith("Daha az değişiklikle"))
     assert "+1 operatör tek başına" in lean and f"%{op.mean / both.mean * 100:.0f} " in lean
     assert "Darboğaz görünen Drilling istasyonuna tek başına makine eklemek verimi artırmıyor." in e.findings
 

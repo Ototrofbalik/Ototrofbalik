@@ -121,7 +121,7 @@ def action_optimize(project_id: str) -> bool:
 
 
 def generate_report(project_id: str, formats: list[str], ai_text: str | None = None) -> bool:
-    """Son simülasyon + son optimizasyon + son kaynak senaryosu deneyi ile raporu üretir ve services.save_report ile kaydeder."""
+    """Son simülasyon + son optimizasyon + son senaryo deneyi ile raporu üretir ve services.save_report ile kaydeder."""
     from backend.reporting import builder
 
     project = services.get_project(project_id)
@@ -155,7 +155,7 @@ def generate_report(project_id: str, formats: list[str], ai_text: str | None = N
                                    "with_optimization": opt is not None,
                                    "scenario_experiment_id": experiment[0] if experiment else None})
     notify(f"{len(paths)} rapor dosyası üretildi: {out}" + ("" if opt else " (optimizasyon sonucu yok; ilgili bölümler 'çalıştırılmadı' der)")
-           + ("" if experiment else " (kaynak senaryosu deneyi yok; rapor 'çalıştırılmadı' der)"))
+           + ("" if experiment else " (senaryo deneyi yok; rapor 'çalıştırılmadı' der)"))
     return True
 
 

@@ -43,6 +43,7 @@ from backend.schemas import (
     FlowEdge,
     FlowMetrics,
     Layout,
+    LayoutAlternative,
     Obstacle,
     OptimizationConfig,
     OptimizationResult,
@@ -416,10 +417,18 @@ def apply_optimization_alternative(project_id: str, opt_id: int, alternative_id:
 
 
 # --------------------------------------------------------------------------- kaynak senaryoları
+def get_best_alternative(project_id: str) -> LayoutAlternative | None:
+    """Son optimizasyonun en iyi alternatifi; yalnız AKTİF yerleşimden türetildiyse ve istasyon taşıyorsa, yoksa None."""
+    latest = get_latest_optimization(project_id)
+    if latest is None or latest[1].baseline_layout_id != get_project(project_id).layout.id:
+        return None
+    return next((a for a in latest[1].alternatives if a.id == latest[1].best_alternative_id and a.moved_station_ids), None)
+
+
 def suggest_resource_scenarios(project_id: str) -> list[ResourceScenario]:
     from backend.simulation.experiments import suggest_scenarios
 
-    return suggest_scenarios(get_project(project_id), get_latest_sim(project_id))
+    return suggest_scenarios(get_project(project_id), get_latest_sim(project_id), get_best_alternative(project_id))
 
 
 def run_scenario_experiment_for(project_id: str, config: ScenarioExperimentConfig) -> tuple[int, ScenarioExperiment]:

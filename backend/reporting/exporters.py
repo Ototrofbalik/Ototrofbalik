@@ -55,7 +55,7 @@ def _out_name(ctx: dict, ext: str) -> str:
 
 
 def _units(ctx: dict) -> list[dict]:
-    """Bölümler ve alt başlıkları (10. bölümdeki "Kaynak senaryoları") çıktı sırasıyla."""
+    """Bölümler ve alt başlıkları (10. bölümdeki senaryolar) çıktı sırasıyla."""
     return [u for s in ctx["sections"] for u in (s, s.get("sub")) if u]
 
 
@@ -317,11 +317,11 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
 
 
 def _scenario_sheet(wb: Any, ctx: dict) -> None:
-    """Kaynak senaryoları: bulgular, sayısal tablo, notlar ve grafik; deney yoksa yalnız "çalıştırılmadı"."""
+    """Senaryolar: bulgular, sayısal tablo, notlar ve grafik; deney yoksa yalnız "çalıştırılmadı"."""
     from openpyxl.drawing.image import Image as XLImage
 
     block = next(u for u in _units(ctx) if u["id"] == "resource_scenarios")
-    ws = wb.create_sheet("Kaynak Senaryoları")
+    ws = wb.create_sheet("Senaryolar")
     r = 1
     if ctx["data_label"]:
         ws.cell(row=r, column=1, value=ctx["data_label"])
@@ -424,7 +424,7 @@ def export_png(ctx: dict, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     wanted = {"layout_current": "layout_current", "spaghetti_current": "spaghetti_current",
               "layout_proposed": "layout_proposed", "before_after": "before_after",
-              "heatmap_util": "heatmap_util", "scenarios": "kaynak_senaryolari", "heatmap_queue": "heatmap_queue",
+              "heatmap_util": "heatmap_util", "scenarios": "senaryolar", "heatmap_queue": "heatmap_queue",
               "heatmap_from_to": "heatmap_from_to", "heatmap_compare": "heatmap_compare"}
     paths: list[Path] = []
     for key, stem in wanted.items():

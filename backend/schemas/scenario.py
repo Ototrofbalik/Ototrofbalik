@@ -1,23 +1,30 @@
-"""[Master sözleşmesi] Kaynak senaryosu deneyi (operatör / araç / makine ekleme). DONDURULDU."""
+"""[Master sözleşmesi] Senaryo deneyi (operatör / araç / makine ekleme, yeni yerleşim). DONDURULDU."""
 from __future__ import annotations
 
 from pydantic import Field, model_validator
 
 from .common import Strict, VehicleType
+from .layout import Layout
 from .simulation import SimKPIs, SimResult
 
 
 class ResourceScenario(Strict):
-    """Mevcut duruma göre adet farkları. Örn. {operator: +1} ve {drill: +1} (paralel makine)."""
+    """Mevcut duruma göre farklar: adet ({operator: +1}, {drill: +1} = paralel makine) ve/veya yeni yerleşim."""
     id: str
     name: str
     vehicle_delta: dict[VehicleType, int] = Field(default_factory=dict)
     station_capacity_delta: dict[str, int] = Field(default_factory=dict)
+    layout: Layout | None = None             # None = mevcut yerleşim. Tamamı saklanır: aynı kimlikli alternatif sonra değişebilir
+    layout_label: str | None = None          # ör. "Alternatif 2"
+
+    @property
+    def changes_resources(self) -> bool:
+        return any(self.vehicle_delta.values()) or any(self.station_capacity_delta.values())
 
     @model_validator(mode="after")
     def _not_empty(self) -> ResourceScenario:
-        if not any(self.vehicle_delta.values()) and not any(self.station_capacity_delta.values()):
-            raise ValueError(f"Senaryo {self.name!r}: en az bir adet değişikliği gerekir.")
+        if not self.changes_resources and self.layout is None:
+            raise ValueError(f"Senaryo {self.name!r}: en az bir adet değişikliği veya yeni yerleşim gerekir.")
         return self
 
 
@@ -41,10 +48,18 @@ class PairedDelta(Strict):
     better: bool | None            # None = yön belirsiz veya fark anlamlı değil
 
 
+class LayoutChange(Strict):
+    """Yeni yerleşimin akış hesabından gelen etkisi (rastgelelik içermez; yalnız yüklü taşıma, D_total)."""
+    moved_station_ids: list[str]
+    baseline_distance_m_per_hour: float
+    distance_m_per_hour: float
+
+
 class ScenarioOutcome(Strict):
     scenario: ResourceScenario | None      # None = mevcut durum
     sim: SimResult                         # olay logu boş; replication_kpis ve ci95 dolu
     deltas: list[PairedDelta] = Field(default_factory=list)
+    layout_change: LayoutChange | None = None
 
     @property
     def kpis(self) -> SimKPIs:

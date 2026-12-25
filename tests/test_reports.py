@@ -17,6 +17,7 @@ from openpyxl import load_workbook
 
 from backend.analytics.bottleneck import analyze_bottlenecks
 from backend.analytics.kpi_labels import KPI_LABELS, kpi_label
+from backend.analytics.number_format import signed
 from backend.demo.demo_factory import build_demo_project
 from backend.layout import editing
 from backend.layout.validation import validate_layout
@@ -26,6 +27,7 @@ from backend.schemas import (
     LayoutAlternative,
     OptimizationConfig,
     OptimizationResult,
+    ResourceScenario,
     ScenarioExperimentConfig,
     SimResult,
 )
@@ -302,7 +304,7 @@ def test_no_hardcoded_colors_outside_theme():
     assert not found, found
 
 
-# --------------------------------------------------------------------------- kaynak senaryoları (10. bölüm alt başlığı)
+# --------------------------------------------------------------------------- senaryolar (10. bölüm alt başlığı)
 @pytest.fixture(scope="module")
 def experiment(project, baseline):
     cfg = ScenarioExperimentConfig(scenarios=suggest_scenarios(project, baseline["sim"]))
@@ -319,8 +321,8 @@ def test_without_experiment_report_says_not_run(project, baseline, tmp_path):
     assert block["paragraphs"] == [builder.NO_EXPERIMENT] and not block["tables"] and not block["figures"]
     assert "scenarios" not in ctx["_figures"]
     html = builder.export_html(ctx, tmp_path).read_text(encoding="utf-8")
-    assert "Kaynak senaryoları" in html and "deneyi çalıştırılmadı" in html
-    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Kaynak Senaryoları"]
+    assert builder.SCENARIO_TITLE in html and "deneyi çalıştırılmadı" in html
+    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Senaryolar"]
     cells = [c.value for r in ws.iter_rows() for c in r if c.value is not None]
     assert builder.NO_EXPERIMENT in cells and not any(isinstance(c, float) for c in cells)
 
@@ -329,6 +331,26 @@ def test_experiment_of_another_layout_is_not_shown(project, baseline, experiment
     other = experiment.model_copy(update={"layout_id": "baska"})
     ctx = builder.build_report_context(project, baseline["sim"], None, experiment=other)
     assert _block(ctx)["paragraphs"] == [builder.NO_EXPERIMENT]
+
+
+def test_repeated_run_effect_stands_next_to_the_single_run_comparison(project, baseline, opt):
+    """10. bölümdeki tek koşu farkının yanında, birebir aynı yerleşimin tekrarlı sonucu yazılır; başka yerleşiminki yazılmaz."""
+    best = opt.alternatives[0]
+
+    def text_and_notes(layout):
+        sc = ResourceScenario(id="lay", name="Yeni yerleşim (Alt 1)", layout=layout, layout_label="Alt 1")
+        exp = run_scenario_experiment(project, baseline["routes"], ScenarioExperimentConfig(replications=4, scenarios=[sc]))
+        ctx = builder.build_report_context(project, baseline["sim"], opt, experiment=exp)
+        s10 = next(s for s in ctx["sections"] if s["id"] == "scenario_comparison")
+        return " ".join(s10["paragraphs"]), " ".join(s10["sub"]["notes"]), exp.outcomes[0].delta("throughput_per_hour")
+
+    text, notes, d = text_and_notes(best.layout)
+    assert "Tek koşu karşılaştırması" in text and "önceki bir optimizasyondan" not in notes
+    assert f"4 tekrarlı denemede verim farkı {signed(d.mean)} adet/saat (%95 aralık {signed(d.lo)} ile {signed(d.hi)})" in text
+    st = best.layout.workstations
+    other = best.layout.model_copy(update={"workstations": [st[0].model_copy(update={"x": st[0].x + 0.1}), *st[1:]]})
+    text, notes, _ = text_and_notes(other)
+    assert "tekrarlı denemede" not in text and "önceki bir optimizasyondan" in notes
 
 
 def test_experiment_in_all_formats_matches_source(project, baseline, experiment, tmp_path):
@@ -340,7 +362,7 @@ def test_experiment_in_all_formats_matches_source(project, baseline, experiment,
     assert html.count("<section") == 14 and 'id="resource_scenarios"' in html
     for o in experiment.outcomes:
         assert o.scenario.name in html
-    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Kaynak Senaryoları"]
+    ws = load_workbook(builder.export_excel(ctx, tmp_path))["Senaryolar"]
     rows = {r[0]: r for r in ws.iter_rows(values_only=True) if r and r[0]}
     for o in experiment.outcomes:
         d, row = o.delta("throughput_per_hour"), rows[o.scenario.name]
@@ -352,10 +374,10 @@ def test_experiment_in_all_formats_matches_source(project, baseline, experiment,
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", "-layout", str(pdf), "-"], capture_output=True, text=True,
                               check=True).stdout
-        assert "Kaynak senaryoları" in text and "Senaryo sonuçları" in text
+        assert builder.SCENARIO_TITLE in text and "Senaryo sonuçları" in text
         for o in experiment.outcomes:
             assert o.scenario.name in text
-    assert any(p.name.startswith("kaynak_senaryolari") for p in builder.export_png(ctx, tmp_path))
+    assert any(p.name.startswith("senaryolar") for p in builder.export_png(ctx, tmp_path))
 
 
 def test_loaded_and_empty_travel_are_separated(project, baseline):
