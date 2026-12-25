@@ -160,3 +160,8 @@ Bu sırada bulunan ve düzeltilen hatalar:
 - En yüksek ortalamalı senaryo belirsiz, ikincisi anlamlıysa bulgular "hiçbiri verimi artırmadı" diyordu; artık anlamlı artıran en iyi seçeneği yazar.
 
 Kapsam dışı ve sınırlar: `docs/scenario_costs.md`.
+
+Son koşu (25 Aralık 2026): `ruff check .` temiz; 39 dosyada 626 testin hepsi geçti (4 paralel süreç).
+Tarayıcı kontrolü: 1440 px'te demo, simülasyon, optimizasyon, senaryolar ve maliyet formu baştan sona; kaydedilen değerler sayfa yenilenince durur, silinen alan "girilmedi" olur. 390 px'te aynı bölüm açıldı. JS hatası ve yatay taşma yok.
+Önceki sürümle (e88d36b) oluşturulan veritabanı yeni kodda açıldı: eski deney için maliyet yerine "senaryoları yeniden çalıştırın" yazar, yeniden çalıştırınca form gelir.
+Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).
