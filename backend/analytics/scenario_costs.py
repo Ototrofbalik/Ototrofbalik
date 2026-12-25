@@ -38,7 +38,8 @@ class CostField:
     key: str
     label: str
     help: str
-    example: str
+    example: float
+    step: float
 
     @property
     def optional(self) -> bool:
@@ -61,20 +62,20 @@ def cost_fields(exp: ScenarioExperiment, project: Project) -> list[CostField]:
     changed = {v for s in scenarios for v, n in s.vehicle_delta.items() if n}
     bought = {w for s in scenarios for w, n in s.station_capacity_delta.items() if n > 0}
     out = [CostField(MARGIN, f"Ürün başına katkı payı ({cur}/adet)", "Satış fiyatı eksi ürün başına değişen maliyet (malzeme gibi). "
-                     "İşçilik ve yol maliyetini düşmeyin; onlar ayrıca hesaplanır.", "150")]
+                     "İşçilik ve yol maliyetini düşmeyin; onlar ayrıca hesaplanır.", 150, 10)]
     if VehicleType.OPERATOR in changed:
-        out.append(CostField(WAGE, f"Operatör ({cur}/saat)", "Bir operatörün işverene saatlik toplam maliyeti.", "250"))
-    out += [CostField(_hourly_key(v), f"{_title(v)} ({cur}/saat)", "Kira veya amortisman, sürücü ve bakım.", "600")
+        out.append(CostField(WAGE, f"Operatör ({cur}/saat)", "Bir operatörün işverene saatlik toplam maliyeti.", 250, 10))
+    out += [CostField(_hourly_key(v), f"{_title(v)} ({cur}/saat)", "Kira veya amortisman, sürücü ve bakım.", 600, 10)
             for v in VehicleType if v in changed and v != VehicleType.OPERATOR]
-    out += [CostField(f"machine_price.{w.id}", f"Ek makine: {w.name} ({cur}/adet)", "Satın alma ve kurulum; bir kez ödenir.", "1500000")
+    out += [CostField(f"machine_price.{w.id}", f"Ek makine: {w.name} ({cur}/adet)", "Satın alma ve kurulum; bir kez ödenir.", 1_500_000, 10_000)
             for w in project.layout.workstations if w.id in bought]
     if any(s.layout is not None for s in scenarios):
-        out += [CostField(RELOCATION, f"İstasyon taşıma ({cur}/istasyon)", "Sökme, taşıma, bağlantı ve ayar; bir kez ödenir.", "20000"),
-                CostField(DOWNTIME, "Taşıma sırasında duruş (saat)", "Taşıma boyunca üretimin durduğu toplam süre; duruş yoksa 0.", "16")]
+        out += [CostField(RELOCATION, f"İstasyon taşıma ({cur}/istasyon)", "Sökme, taşıma, bağlantı ve ayar; bir kez ödenir.", 20_000, 1000),
+                CostField(DOWNTIME, "Taşıma sırasında duruş (saat)", "Taşıma boyunca üretimin durduğu toplam süre; duruş yoksa 0.", 16, 1)]
     out += [CostField(f"cost_per_meter.{r.vehicle.value}", f"{_title(r.vehicle)} yolu ({cur}/m)", "İsteğe bağlı. Yalnız enerji ve aşınma; "
-                      "saatlik maliyete yazdığınız gideri buraya yazarsanız iki kez sayılır.", "0,02")
+                      "saatlik maliyete yazdığınız gideri buraya yazarsanız iki kez sayılır.", 0.02, 0.01)
             for r in project.sim_config.resources if r.count > 0 or r.vehicle in changed]
-    out.append(CostField(HOURS, "Günlük çalışma (saat)", "Geri ödeme süresini iş gününe çevirmek için.", "8"))
+    out.append(CostField(HOURS, "Günlük çalışma (saat)", "Geri ödeme süresini iş gününe çevirmek için.", 8, 1))
     return out
 
 

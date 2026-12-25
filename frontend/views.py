@@ -18,6 +18,17 @@ from backend.analytics.bottleneck import (
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import from_to_matrix, station_time_queue, station_time_utilization
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.scenario_costs import (
+    HOURS,
+    NEEDS_RERUN,
+    NOT_ENTERED,
+    cost_columns,
+    cost_fields,
+    cost_rows,
+    read_cost,
+    scenario_costs,
+    with_costs,
+)
 from backend.analytics.scenario_figures import throughput_figure
 from backend.config import get_settings
 from backend.layout import editing
@@ -684,6 +695,49 @@ def _scenario_results(exp, layout, alternatives: list) -> None:
         st.caption(n)
 
 
+def _cost_form(p, exp) -> None:
+    """Yalnız denenen seçeneklerin maliyetleri. Boş alan "girilmedi" demektir, 0 değildir.
+
+    Kayıtlı değer `value` ile verilmez: Streamlit, varsayılanı olan alanı silince varsayılana döner ve alan boşaltılamaz."""
+    values: dict[str, float | None] = {}
+    fields = cost_fields(exp, p)
+    with st.form("cost_form"):
+        for i in range(0, len(fields), 3):
+            for col, f in zip(st.columns(3), fields[i:i + 3], strict=False):
+                day, key = f.key == HOURS, f"cost_{p.id}_{f.key}"
+                st.session_state.setdefault(key, read_cost(p.cost, f.key))
+                values[f.key] = col.number_input(
+                    f.label, min_value=1.0 if day else 0.0, max_value=24.0 if day else None, value=None, step=float(f.step),
+                    format="%.3f" if f.step < 1 else "%.0f" if f.step >= 1000 else "%.2f",
+                    placeholder=f"ör. {f.example:.12g}", help=f.help, key=key)
+        assumed = st.checkbox("Bu maliyetler tahmini", value=bool(p.cost and p.cost.assumed), key=f"cost_assumed_{p.id}")
+        sent = st.form_submit_button("Maliyetleri kaydet")
+    if sent and state.guarded("Maliyet kaydı", lambda: services.save_costs(p.id, with_costs(p.cost, values, assumed)))[0]:
+        st.rerun()
+
+
+def _scenario_costs(p, exp) -> None:
+    _section(builder.COST_TITLE, 48)
+    ok, costs = state.guarded("Maliyet hesabı", scenario_costs, exp, p)
+    if not ok:
+        return
+    if costs is None:
+        st.caption(NEEDS_RERUN)
+        return
+    st.write("Her senaryonun net kazancını ve geri ödeme süresini girdiğiniz maliyetlerle hesaplar. Boş bıraktığınız maliyete bağlı "
+             "sonuç hesaplanmaz. Değer değiştirince simülasyon yeniden çalışmaz.")
+    _cost_form(p, exp)
+    if not costs.entered:
+        st.caption(NOT_ENTERED)
+        return
+    if costs.findings:
+        st.markdown("\n".join(f"- {f}" for f in costs.findings))
+    with st.container(key="cost_table"):
+        st.table([dict(zip(cost_columns(costs), row, strict=True)) for row in cost_rows(costs, exp)], hide_index=True)
+    for n in costs.notes:
+        st.caption(n)
+
+
 def _resource_scenarios(ctx: Ctx) -> None:
     p = ctx.project
     assert p is not None
@@ -705,6 +759,7 @@ def _resource_scenarios(ctx: Ctx) -> None:
         st.caption("Bu yerleşim için henüz senaryo sonucu yok.")
     elif ok:
         _scenario_results(latest[1], p.layout, _alternatives(ctx))
+        _scenario_costs(p, latest[1])
 
 
 def scenario_comparison(ctx: Ctx) -> None:
@@ -775,7 +830,7 @@ def _run_comparison(ctx: Ctx) -> None:
                                                       else "koşulardan yalnız birinde boş seyir modellendi."))
     else:
         st.metric("Taşıma maliyeti tasarrufu (/saat)", f"{cmp.savings['travel_cost_per_hour']:.2f}")
-        st.caption("ROI hesaplanamadı: yatırım maliyeti verisi tanımlı değil.")
+        st.caption(f"Yatırımın geri ödemesi senaryo deneyinden, {builder.COST_TITLE} bölümünde hesaplanır.")
 
 
 # --------------------------------------------------------------------------- AI Engineer

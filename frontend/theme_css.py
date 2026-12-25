@@ -116,6 +116,8 @@ input::placeholder, textarea::placeholder {{color: {t.FOG};}}
 /* senaryo tablosu: dar ekranda sözcük sözcük kırılmasın, tablo yatay kaysın */
 .st-key-sc_table td:nth-child(1) {{min-width: 170px;}}
 .st-key-sc_table td:nth-child(3) {{min-width: 170px;}}
+.st-key-cost_table td:nth-child(1), .st-key-cost_table td:nth-child(5) {{min-width: 170px;}}
+.st-key-cost_table td:nth-child(7) {{min-width: 110px;}}
 
 /* ---- asistan paneli: geniş ekranda görünür kalır, dar ekranda içeriğin üstüne gelir ---- */
 [data-testid="stColumn"]:has(.st-key-assistant) {{position: sticky; top: {NAV_HEIGHT_PX}px; align-self: flex-start;

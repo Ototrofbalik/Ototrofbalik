@@ -221,6 +221,7 @@ def verdict_of(d: Any) -> str:
 
 
 SCENARIO_TITLE = "Kaynak ve yerleşim senaryoları"
+COST_TITLE = "Maliyet ve kazanç"
 NO_EXPERIMENT = ("Senaryo deneyi çalıştırılmadı: bu yerleşim için kayıtlı deney yok. "
                  "Sonuç tahmin edilmez.")
 
