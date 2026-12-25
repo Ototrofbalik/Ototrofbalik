@@ -130,3 +130,33 @@ Son koşu (25 Aralık 2026): `ruff check .` temiz; 36 dosyada 576 testin hepsi g
 Tarayıcı kontrolü: 1440 ve 390 px genişlikte Scenario Comparison ve Optimization, ayrıca 390 px'te Reports açıldı; JS hatası ve yatay taşma yok.
 Önceki sürümle (3457699) oluşturulan veritabanı yeni kodda açıldı; eski senaryo kayıtları ekranda ve raporda sorunsuz.
 Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).
+
+## Dalga 6 — senaryoların maliyeti ve kazancı
+Demo sonucu **örnek maliyetlerle** (denetim için yazıldı, gerçek fiyat değildir: katkı payı 150 TRY/adet, operatör 250 ve forklift 600 TRY/saat,
+makine 1.500.000 TRY, istasyon taşıma 20.000 TRY, duruş 16 saat, forklift yolu 0,02 TRY/m, günde 8 saat; 20 tekrar):
+
+| Senaryo | Net kazanç (TRY/saat) [%95 aralık] | Tek seferlik (TRY) | Geri ödeme (iş günü) |
+|---|---|---|---|
+| +1 operatör, +1 makine | +356 [296, 415] | 1.500.000 | 527 |
+| +1 operatör, yeni yerleşim | +320 [273, 366] | 154.850 | 61 |
+| +1 operatör | +295 [248, 342] | 0 | hemen |
+| Yeni yerleşim | +127 [111, 144] | 154.850 | 152 |
+| +1 makine | -13 [-27, 0,4], belirsiz | 1.500.000 | belirsiz |
+| +1 forklift | -603 [-617, -589] | 0 | kazandırmıyor |
+
+Tek başına bakınca makineli seçenek 527 günde kendini öder görünür. Kazancın çoğu operatörden geldiği için makinenin kendi parası 3.105 iş gününde döner; ekran ve rapor bunu ayrı cümleyle söyler.
+
+| Kontrol | Kanıt |
+|---|---|
+| Net kazanç, tek seferlik maliyet, geri ödeme, başabaş payı ve cümleler elle kurulan sayılarla | `tests/test_scenario_costs.py` |
+| Tarayıcıda kaydedilen sonuç, veritabanındaki ham kayıtlardan uygulamanın maliyet kodu kullanılmadan (SciPy `ttest_rel`) yeniden hesaplandı | En büyük göreli fark 7e-15 (tek seferlik deneme) |
+| Girilmeyen maliyet 0 sayılmaz; ekranda, raporda, API'de ve asistanda sayı yerine eksik girdinin adı yazar | `tests/test_scenario_costs.py`, `tests/test_cost_ui.py`, `tests/test_cost_report.py` |
+| Maliyet değişince simülasyon yeniden çalışmaz, yeni yerleşim sürümü açılmaz | `tests/test_scenario_costs.py`, `tests/test_cost_ui.py` |
+| HTML, PDF ve Excel ekranla aynı tabloyu verir; 11. bölümdeki geri ödeme yalnız birebir o yerleşim denendiyse yazılır | `tests/test_cost_report.py` |
+| Testlerin hatayı yakaladığı | Bilerek konan 32 hatanın 27'si ilk denemede yakalandı; kaçan 5'i için testler genişletildi, sonra 32'si de yakalandı (tek seferlik deneme) |
+
+Bu sırada bulunan ve düzeltilen hatalar:
+- Demodaki varsayımsal yol maliyeti (forklift 0,20, operatör 0,05 TRY/m) saatte 1.800 TRY'lik forklift hareketi demekti ve "operatör mü, yerleşim mi" cevabını tersine çeviriyordu. Yalnız enerji ve aşınmayı karşılayan 0,02 ve 0 yapıldı. Önceki sürümle açılmış demo kaydında eski değer durur; formdan değiştirilebilir ve notlar saatlik karşılığını yazar.
+- En yüksek ortalamalı senaryo belirsiz, ikincisi anlamlıysa bulgular "hiçbiri verimi artırmadı" diyordu; artık anlamlı artıran en iyi seçeneği yazar.
+
+Kapsam dışı ve sınırlar: `docs/scenario_costs.md`.

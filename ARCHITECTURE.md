@@ -47,6 +47,7 @@ Streamlit (frontend/)  ──HTTP──▶ FastAPI (backend/api) ─┐
 | spaghetti_figure, heatmap_figure, before_after_figure, layout_figure | spaghetti/chart.py | Layout&Routing |
 | run_simulation | simulation/engine.py | SimPy |
 | suggest_scenarios, run_scenario_experiment | simulation/experiments.py | Master |
+| scenario_costs, cost_fields, layout_payback | analytics/scenario_costs.py | Master |
 | EmptyRouter (boş seyir rotaları) | routing/engine.py | Layout&Routing |
 | analyze_bottlenecks, compare_results | analytics/bottleneck.py | SimPy |
 | optimize_layout | optimization/engine.py | Optimization |
