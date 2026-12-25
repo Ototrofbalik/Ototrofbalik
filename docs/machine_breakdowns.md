@@ -15,6 +15,15 @@ Arıza değerleri projeye bir kez girilir; simülasyon, optimizasyon, senaryo de
   modellenmeyenler listesinde kalır. Demo projede değer yoktur.
 - Değerler makine başınadır: 2 makineli istasyonda her makine kendi arızasını yaşar, diğeri çalışmaya devam eder.
 
+Değerlerin girildiği yerler (hepsi projeye kaydeder, yeni yerleşim sürümü açmaz):
+
+| Yer | Davranış |
+|---|---|
+| Simulation sayfası › "Makine arızaları" | Sayfadaki "Simülasyonu çalıştır" veya üst çubuktaki "Run Simulation" değerleri kaydeder ve koşuyu başlatır. Hammadde, depo, sevkiyat ve operatör alanı sorulmaz. Sayfanın diğer ayarları (süre, seed, araç sayısı) yalnız o koşuda geçerlidir |
+| `PUT /projects/{id}/failures` | Gövde: istasyon kimliği -> `{"mtbf_s", "mttr_s"}` (saniye). Bütün değerlerin yerine geçer; boş gövde siler |
+| Asistan (`update_workstation`: `mtbf_hours`, `mttr_minutes`) | Öneri hazırlar, kullanıcı onaylayınca kaydedilir. Kullanıcının vermediği değeri tahmin etmez |
+| Proje JSON dosyası | `sim_config.failures` ile birlikte taşınır |
+
 ## Model (`backend/simulation/engine.py`)
 
 1. Makine yalnız çalışırken bozulur. Arızalar arası çalışma süresi ve tamir süresi üstel dağılır (yalnız ortalama bilindiğinde
@@ -32,9 +41,17 @@ Olay logu: `machine_failed` → `machine_repaired` → `process_resumed`. Dolulu
 - İstasyon: arıza sayısı (`failures`) ve arızada geçen süre payı (`down_share`; doluluk gibi makine sayısı x pencere üzerinden).
 - Ürün başına arıza bekleme (`avg_repair_wait_s`); süre ayrışımının toplamı yine çevrim süresine eşittir.
 - Darboğaz skoru doluluk yerine doluluk + arıza payını kullanır: zamanının %60'ında çalışan, %30'unda bozuk duran makinenin
-  boş kapasitesi yalnız %10'dur.
+  boş kapasitesi yalnız %10'dur. Skordaki bekleme, süre sonunda hâlâ kuyrukta olan partileri de sayar (`avg_wait_so_far_s`): uzun
+  süre bozuk duran makinenin önündekiler işlenmeye hiç başlamaz, ortalama kuyruk beklemesi onları görmezdi.
+- Arıza değeri girilmeyen istasyonda arıza sayısı ve payı "—" yazılır; 0 yazmak "hiç bozulmadı" anlamına gelirdi. Hiçbir
+  istasyona girilmediyse bu sütunlar, saatlik arıza haritası ve Excel sayfası hiç çıkmaz.
+- Senaryo bulguları en çok arızada kalan istasyonu ve operatör (veya araç) eklendikten sonra makinenin verdiği ek katkıyı yazar.
+  Makine tek başına denendiğinde kısıt operatördeyse işe yaramaz görünebilir; ek katkı bunu ayırır.
+- Tek koşudaki arıza sayısı ve etkisi şansa bağlıdır; ekran ve rapor bunu yazar. Karar için 20 tekrarlı senaryo deneyi kullanılır.
 - Her sonuç hangi arıza değerleriyle çalıştığını saklar. Farklı değerlerle çalışmış iki koşu karşılaştırılırsa fark gösterilir
-  ama iyi/kötü denmez ve tasarruf hesaplanmaz. Değerler değişince eski senaryo ve optimizasyon sonuçları uyarıyla gösterilir.
+  ama iyi/kötü denmez ve tasarruf hesaplanmaz.
+- Değerler değişince eski simülasyon, optimizasyon ve senaryo sonuçları uyarıyla gösterilir; asistan da aynı uyarıyı alır. Eski
+  deneyin yerleşim farkı ve geri ödemesi güncel sonuçların yanına yazılmaz.
 
 ## Neden böyle
 

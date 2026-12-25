@@ -52,4 +52,5 @@ Her tekrar `i` için (mevcut durum ve senaryo aynı seed'le koşar):
 - Ek üretimin satılabildiği varsayılır.
 - Aralık yalnız simülasyondaki rastgeleliği içerir, girilen maliyetlerin belirsizliğini içermez.
 - Ek makinenin enerji ve bakım gideri, çıkarılan makinenin satış değeri, vergi, faiz ve enflasyon hesaba katılmaz.
+- Arıza değerleri girildiyse kaybedilen üretim net kazanca girer, tamir ve yedek parça gideri girmez.
 - Birden çok ürün varsa tek bir ortalama katkı payı kullanılır.

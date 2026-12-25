@@ -17,6 +17,7 @@ dağıtılmaz; yoksa sistem yazı tipine düşer.
 ## Bilinçli sapmalar
 - **Kırmızı (`ALERT`)**: çakışma/geçersiz layout, darboğaz, tutarsızlık, kötüleşen KPI. Mühendislik uyarısı estetik için gizlenmez.
 - **Yoğun sayfalar**: tek ekranda tek mesaj kuralı yalnız Dashboard kahramanında geçerli; analiz sayfaları tablo ve grafik taşır.
+- **Arıza** sonuç grafiklerinde gri (`FOG`) bölümdür; kırmızı darboğaza ayrılmıştır. Dijital ikizde bozuk makine taralı ve "arızalı" etiketlidir (yalnız renge güvenilmez).
 - **Veri renkleri** mavi/gri tek ton ölçekler (`SEQ_BLUE`, `SEQ_GRAY`); araçlar renk + çizgi biçimi + etiketle ayrışır (yalnız renge güvenilmez).
 
 ## Yerleşim
