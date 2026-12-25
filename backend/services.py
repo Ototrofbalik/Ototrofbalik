@@ -44,6 +44,7 @@ from backend.schemas import (
     FlowMetrics,
     Layout,
     LayoutAlternative,
+    MachineFailure,
     Obstacle,
     OptimizationConfig,
     OptimizationResult,
@@ -81,6 +82,10 @@ class ModuleNotReady(ServiceError):
 
 class ImportDataError(ServiceError, ValueError):
     """İçe aktarılan dosya geçersiz."""
+
+
+class InvalidInputError(ServiceError, ValueError):
+    """Girilen değer projeyle uyuşmuyor; hiçbir şey kaydedilmedi."""
 
 
 def _call_domain(label: str, fn: Callable[[], T]) -> T:
@@ -216,6 +221,18 @@ def save_costs(project_id: str, cost: CostConfig) -> CostConfig:
             raise NotFoundError(f"Proje bulunamadı: {project_id}")
         row.cost = cost.model_dump(mode="json")
     return cost
+
+
+def save_failures(project_id: str, failures: dict[str, MachineFailure]) -> dict[str, MachineFailure]:
+    """Projenin arıza değerlerini değiştirir. Kayıtlı sonuçlar aynı kalır: her sonuç kendi arıza değerlerini saklar."""
+    with session_scope() as s:
+        row = s.get(ProjectRow, project_id)
+        if row is None:
+            raise NotFoundError(f"Proje bulunamadı: {project_id}")
+        if unknown := sorted(failures.keys() - {w.id for w in _project_from_rows(s, row).layout.workstations}):
+            raise InvalidInputError(f"Arıza değeri girilen istasyon bu yerleşimde yok: {', '.join(unknown)}.")
+        row.sim_config = {**row.sim_config, "failures": {i: f.model_dump(mode="json") for i, f in failures.items()}}
+    return failures
 
 
 def list_projects() -> list[dict[str, Any]]:

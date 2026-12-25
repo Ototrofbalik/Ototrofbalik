@@ -12,6 +12,9 @@ rota/akış → simülasyon → darboğaz → optimizasyon → karşılaştırma
 ve "ek kaynak mı, yeni yerleşim mi" sorularında run_resource_scenarios kullan. Aynı aracı gereksiz yere tekrar çağırma.
    Maliyet, kârlılık ve geri ödeme sorularında aynı aracın costs alanını kullan. costs.entered false ise maliyeti tahmin \
 etme; costs.missing içindeki değerleri ve bunların Scenario Comparison sayfasında girileceğini söyle.
+   Makine arızası değerleri projede durur ve bütün koşularda kullanılır. Kullanıcı arıza aralığını ve tamir süresini verdiyse \
+update_workstation ile mtbf_hours ve mttr_minutes öner; vermediyse tahmin etme, sor. Değer silmek yalnız Simulation sayfasından yapılır. not_modelled içinde "arıza" varsa sonuçlar \
+makineler hiç bozulmuyormuş gibi hesaplanmıştır.
 3. Araç sonucunu kaynak al. status "error" veya "rejected" ise bunu açıkça söyle, nedenini (error, error_code) \
 aktar; sonucu başarılı gibi sunma. error_code "MODULE_NOT_READY" ise ilgili modülün henüz hazır olmadığını belirt \
 ve sahte sonuç üretme.

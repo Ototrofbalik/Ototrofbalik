@@ -118,7 +118,7 @@ class ToolExecutor:
         self._pending[change.id] = _PendingEntry(change, p)
         return ToolResult(tool=name, status=ToolStatus.NEEDS_APPROVAL, pending_change_id=change.id,
                           data={**to_jsonable_python(p.data), "description": p.description,
-                                "applied": False, "message": "Kullanıcı onayı bekleniyor; layout henüz değişmedi."})
+                                "applied": False, "message": "Kullanıcı onayı bekleniyor; kayıtlı proje henüz değişmedi."})
 
     def pending_changes(self, task_id: str | None = None, *, unresolved_only: bool = True) -> list[PendingChange]:
         return [e.change for e in self._pending.values()

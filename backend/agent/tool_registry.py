@@ -3,7 +3,7 @@ Tool adları master prompt §5 ile birebir aynı. Handler'lar backend.services �
 
 Kurallar:
 - Hesaplama YOK: her sayı domain modüllerinden / services'ten gelir; handler yalnız çağırır ve özetler.
-- Layout'u kalıcı değiştirecek tool'lar (add/update_workstation, import_factory_layout, optimize ... apply_best)
+- Layout'u veya arıza değerlerini kalıcı değiştirecek tool'lar (add/update_workstation, import_factory_layout, optimize ... apply_best)
   değişikliği UYGULAMAZ: `Proposal` döner; executor bunu NEEDS_APPROVAL + PendingChange'e çevirir.
 - Domain modülü hazır değilse (NotImplementedError / ModuleNotReady) executor MODULE_NOT_READY hatası döner.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +21,7 @@ from backend import services
 from backend.schemas import (
     Facility,
     Layout,
+    MachineFailure,
     OptimizationConfig,
     Project,
     SimConfig,
@@ -144,6 +145,9 @@ class UpdateWorkstationArgs(_Base, _StationFields):
     station_id: str = Field(min_length=1, description="Güncellenecek istasyon id.")
     x: float | None = Field(default=None, description="Yeni sol-alt x (m).")
     y: float | None = Field(default=None, description="Yeni sol-alt y (m).")
+    mtbf_hours: float | None = Field(default=None, gt=0, description="Makine arızası: iki arıza arasında ortalama kaç saat ÇALIŞTIĞI "
+                                     "(makine başına). mttr_minutes ile birlikte verilir.")
+    mttr_minutes: float | None = Field(default=None, gt=0, description="Ortalama tamir süresi (dakika), tamirciyi bekleme dahil.")
 
 
 class ValidateLayoutArgs(_Base):
@@ -360,12 +364,45 @@ def _add_ws(ctx: ToolContext, a: AddWorkstationArgs) -> Proposal:
                             f"İstasyon ekle: {a.station_id} ({a.x}, {a.y})", {"station_id": a.station_id})
 
 
+_FAILURE_FIELDS = {"mtbf_hours", "mttr_minutes"}
+
+
+def _failure_arg(a: UpdateWorkstationArgs) -> MachineFailure | None:
+    if a.mtbf_hours is None and a.mttr_minutes is None:
+        return None
+    if a.mtbf_hours is None or a.mttr_minutes is None:
+        raise ToolRejected("INVALID_ARGS", "mtbf_hours ve mttr_minutes birlikte verilmeli; eksik değeri kullanıcıya sorun.")
+    try:
+        return MachineFailure(mtbf_s=a.mtbf_hours * 3600, mttr_s=a.mttr_minutes * 60)
+    except ValueError as exc:
+        raise ToolRejected("INVALID_ARGS", "Arıza aralığı en az 1 dakika olmalı.") from exc
+
+
+def _with_failure(prop: Proposal, project: Project, sid: str, f: MachineFailure) -> Proposal:
+    """Öneriye arıza değerini ekler. Onaylanınca yalnız bu istasyonun değeri değişir; tek başına yeni yerleşim sürümü açmaz."""
+    from backend.analytics.machine_failures import describe
+
+    if sid not in {w.id for w in project.layout.workstations}:
+        raise ToolRejected("INVALID_CHANGE", f"Değişiklik reddedildi: istasyon yok: {sid}")
+    layout_commit = prop.commit
+
+    def commit() -> dict[str, Any]:
+        out = layout_commit()
+        saved = services.save_failures(project.id, {**services.get_project(project.id).sim_config.failures, sid: f})
+        return {**out, "failures": {i: _dump(x) for i, x in saved.items()}}
+
+    text = f"Makine arızası: {describe(project.layout, {sid: f})}"
+    return replace(prop, description="; ".join(filter(None, [prop.description, text])), commit=commit)
+
+
 def _update_ws(ctx: ToolContext, a: UpdateWorkstationArgs) -> Proposal:
     from backend.layout.editing import move_workstation
 
-    pid = ctx.pid(a.project_id)
-    changes = a.model_dump(exclude_none=True, exclude={"project_id", "station_id", "x", "y", "rotation"})
-    if a.x is None and a.y is None and a.rotation is None and not changes:
+    pid, project = _project(ctx, a.project_id)
+    failure = _failure_arg(a)
+    changes = a.model_dump(exclude_none=True, exclude={"project_id", "station_id", "x", "y", "rotation", *_FAILURE_FIELDS})
+    edits_layout = a.x is not None or a.y is not None or a.rotation is not None or bool(changes)
+    if not edits_layout and failure is None:
         raise ToolRejected("NO_CHANGE", "Güncellenecek alan verilmedi.")
 
     def build(base: Layout) -> Layout:
@@ -383,8 +420,12 @@ def _update_ws(ctx: ToolContext, a: UpdateWorkstationArgs) -> Proposal:
         return out
 
     fields = a.model_dump(exclude_none=True, exclude={"project_id", "station_id"})
-    return _layout_proposal(ctx, pid, build, f"İstasyon güncelle: {a.station_id} {fields}",
-                            {"station_id": a.station_id, "changes": fields})
+    data = {"station_id": a.station_id, "changes": fields}
+    prop = Proposal(pid, project.layout.id, "", data, dict)
+    if edits_layout:
+        shown = {k: v for k, v in fields.items() if k not in _FAILURE_FIELDS}
+        prop = _layout_proposal(ctx, pid, build, f"İstasyon güncelle: {a.station_id} {shown}", data)
+    return prop if failure is None else _with_failure(prop, project, a.station_id, failure)
 
 
 def _validate(ctx: ToolContext, a: ValidateLayoutArgs) -> HandlerOutput:
@@ -452,8 +493,11 @@ def _configure_sim(ctx: ToolContext, a: ConfigureSimulationArgs) -> HandlerOutpu
 
 
 def _run_sim(ctx: ToolContext, a: RunSimulationArgs) -> HandlerOutput:
-    pid = ctx.pid(a.project_id)
-    run_id, sim = services.run_simulation_for(pid, ctx.sim_config.get(pid), scenario_name=a.scenario_name)
+    pid, project = _project(ctx, a.project_id)
+    cfg = ctx.sim_config.get(pid)
+    if cfg is not None:                      # arıza değerleri oturumda değil projede durur; ayardan sonra girilmiş olabilir
+        cfg = cfg.model_copy(update={"failures": project.sim_config.failures})
+    run_id, sim = services.run_simulation_for(pid, cfg, scenario_name=a.scenario_name)
     return HandlerOutput({"run_id": run_id, **_sim_summary(sim)})
 
 
@@ -665,8 +709,8 @@ _SPECS = [
           "kullanıcı onayı olmadan kayıtlı layout değişmez.", ImportFactoryLayoutArgs, _import_layout, True),
     _spec("add_workstation", "Layout'a istasyon ekleme ÖNERİSİ oluşturur (doğrulanır; onay gerekir).",
           AddWorkstationArgs, _add_ws, True),
-    _spec("update_workstation", "İstasyonu taşıma/döndürme/parametre güncelleme ÖNERİSİ oluşturur "
-          "(doğrulanır; onay gerekir).", UpdateWorkstationArgs, _update_ws, True),
+    _spec("update_workstation", "İstasyonu taşıma/döndürme/parametre güncelleme veya makine arızası değeri girme ÖNERİSİ "
+          "oluşturur (doğrulanır; onay gerekir).", UpdateWorkstationArgs, _update_ws, True),
     _spec("validate_layout", "Layout'u çakışma, sınır, güvenlik boşluğu ve koridor erişimi için doğrular.",
           ValidateLayoutArgs, _validate),
     _spec("calculate_material_flow", "From-To malzeme akışını ve D_total (m/saat) metriklerini hesaplar.",

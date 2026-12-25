@@ -11,6 +11,7 @@ from backend.integrations import integration_status
 from backend.schemas import (
     CostConfig,
     Layout,
+    MachineFailure,
     OptimizationConfig,
     OptimizationResult,
     Project,
@@ -43,8 +44,8 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _key(_: Request, exc: KeyError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": f"Veri tutarsızlığı: bilinmeyen kayıt {exc}"})
 
-    @app.exception_handler(services.ImportDataError)
-    async def _bad(_: Request, exc: services.ImportDataError) -> JSONResponse:
+    @app.exception_handler(services.ServiceError)
+    async def _bad(_: Request, exc: services.ServiceError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
@@ -100,6 +101,12 @@ def put_project(project_id: str, project: Project) -> Project:
 def put_cost(project_id: str, cost: CostConfig) -> CostConfig:
     """Projenin maliyetlerini değiştirir; simülasyon sonuçları ve yerleşim sürümleri aynı kalır."""
     return services.save_costs(project_id, cost)
+
+
+@router.put("/projects/{project_id}/failures", response_model=dict[str, MachineFailure])
+def put_failures(project_id: str, failures: dict[str, MachineFailure]) -> dict[str, MachineFailure]:
+    """Makine arıza değerlerini (istasyon kimliği -> değer) değiştirir; boş gövde bütün değerleri siler."""
+    return services.save_failures(project_id, failures)
 
 
 @router.get("/projects/{project_id}/export/json")
