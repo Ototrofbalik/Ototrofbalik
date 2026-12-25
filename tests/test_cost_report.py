@@ -73,6 +73,7 @@ def test_all_formats_show_the_same_calculation(case, tmp_path):
     if shutil.which("pdftotext"):
         text = " ".join(subprocess.run(["pdftotext", "-raw", str(pdf), "-"], capture_output=True, text=True, check=True).stdout.split())
         assert builder.COST_TITLE in text and all(f in text for f in costs.findings) and all(n in text for n in costs.notes)
+        assert all(cell in text for t in (entered, result) for row in t["rows"] for cell in row)
 
     wb = load_workbook(builder.export_excel(ctx, tmp_path))
     rows = {r[0]: r for r in wb[builder.COST_TITLE].iter_rows(values_only=True) if r and r[0]}
