@@ -11,6 +11,9 @@ Elle kurulan deney (3 tekrar, 8 saatlik pencere, forklift yolu 0,20 TRY/m, katk�
 """
 from __future__ import annotations
 
+import random
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -380,6 +383,23 @@ def test_real_experiment_matches_independent_calculation(demo):
     ci = ttest_rel(b, a).confidence_interval(0.95)
     assert (row.net_per_hour.mean, row.net_per_hour.lo, row.net_per_hour.hi) == pytest.approx(
         ((sum(b) - sum(a)) / 6, ci.low, ci.high))
+
+
+def test_random_costs_stay_consistent(demo, build):
+    """Boş, sıfır ve uç değerlerde: kalemler net kazanca toplanır, eksik girdi adıyla bildirilir, metinde None veya nan çıkmaz."""
+    exp, rng = build(*CASES), random.Random(7)
+    keys = [f.key for f in cost_fields(exp, demo[0]) if f.key != "work_hours_per_day"]
+    for _ in range(300):
+        c, _ = _priced(demo, exp, with_costs(None, {k: rng.choice([None, 0.0, 1e-6, rng.uniform(0, 1000), 10 ** rng.uniform(3, 9)])
+                                                    for k in keys}, assumed=True))
+        for r in c.rows:
+            assert bool(r.missing) == (r.net_per_hour is None or r.one_off is None)
+            if r.net_per_hour:
+                parts = (r.output_per_hour, r.resources_per_hour, r.travel_per_hour)
+                assert sum(parts) == pytest.approx(r.net_per_hour.mean, abs=1e-9 * (1 + sum(map(abs, parts))))
+            if r.payback_days:
+                assert r.one_off > 0 and r.net_per_hour.lo > 0 and r.payback_days.lo <= r.payback_days.mean <= r.payback_days.hi
+        assert not re.search(r"None|nan|inf\b", " ".join([*c.findings, *c.notes, *map(str, cost_rows(c, exp))]))
 
 
 # --------------------------------------------------------------------------- servis, API, asistan
