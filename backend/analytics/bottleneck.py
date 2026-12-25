@@ -144,6 +144,10 @@ def _travel_cost_per_hour(r: SimResult, project: Project) -> float:
     return sum((rs.distance_m + rs.empty_travel_m) * cpm.get(rs.vehicle, 0.0) for rs in r.resources) / window_h
 
 
+SINGLE_RUN_NOTE = ("Tek koşu karşılaştırması: farkın büyüklüğü bu rastgele akışa özeldir. Güven aralığı için "
+                   "replikasyon sayısını artırın.")
+
+
 def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: FlowMetrics | None = None,
                     scenario_flow: FlowMetrics | None = None, project: Project | None = None) -> ScenarioComparison:
     """KPI deltaları; tasarruf yalnız project.cost varsa. Model kapsamı farklı koşularda yön (better) belirtilmez."""
@@ -168,8 +172,7 @@ def compare_results(baseline: SimResult, scenario: SimResult, baseline_flow: Flo
     if baseline.config.replications != scenario.config.replications:
         notes.append("Replikasyon sayıları farklı; karşılaştırma dikkatle yorumlanmalı.")
     elif baseline.config.replications == 1:
-        notes.append("Tek koşu karşılaştırması: farkın büyüklüğü bu rastgele akışa özeldir. Güven aralığı için "
-                     "replikasyon sayısını artırın.")
+        notes.append(SINGLE_RUN_NOTE)
     if (baseline.config.duration_s, baseline.config.warmup_s) != (scenario.config.duration_s, scenario.config.warmup_s):
         notes.append("Süre/ısınma farklı; saatlik normalize edilmiş büyüklükler karşılaştırılmalı.")
     if sorted(baseline.config.resources, key=lambda r: r.vehicle) != sorted(scenario.config.resources, key=lambda r: r.vehicle):

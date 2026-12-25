@@ -201,6 +201,9 @@ def test_custom_scenario_can_use_any_alternative(app):
     other = next(a for a in o.alternatives if a.id != o.best_alternative_id)
     _only_custom(app)
     _layout_box(app).set_value(other.id)
+    _run(app)                                                                  # yalnız yerleşim, adet farkı yok
+    assert not app.error
+    assert [x.scenario.name for x in _latest()[1].outcomes] == [f"Yeni yerleşim ({other.short_name})"]
     app.number_input(key=f"sc_delta_{PID}_operator").set_value(1)
     _run(app)
     assert not app.error
@@ -246,6 +249,15 @@ def test_optimization_page_shows_effect_from_repeated_runs(app):
     d = layout_effect(_latest()[1], services.get_best_alternative(PID).layout)
     assert (f"4 tekrarlı denemede verim farkı {signed(d.mean)} adet/saat (%95 aralık {signed(d.lo)} ile {signed(d.hi)})") in _text(app)
     assert "yeni yerleşimi deneyin" not in _text(app)
+
+
+def test_optimization_without_alternatives_is_said_so(app):
+    _, o = services.run_optimization_for(PID, QUICK)
+    services.save_optimization(PID, o.model_copy(update={"alternatives": [], "best_alternative_id": None}))
+    app.run()
+    assert not app.exception and _layout_box(app).disabled
+    assert "Son optimizasyon denenebilecek yeni bir yerleşim bulamadı" in _text(app)
+    assert "Optimize çalıştırılınca" not in _text(app)
 
 
 def test_applied_layout_is_no_longer_offered_as_new(app):

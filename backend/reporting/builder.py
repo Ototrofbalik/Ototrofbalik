@@ -18,6 +18,7 @@ from backend import theme
 from backend.analytics.bottleneck import (
     _FLOW_META,
     _KPI_META,
+    SINGLE_RUN_NOTE,
     analyze_bottlenecks,
     compare_results,
     empty_travel_modelled,
@@ -58,7 +59,7 @@ from backend.schemas import (
     ScenarioOutcome,
     SimResult,
 )
-from backend.simulation.experiments import OUTDATED_LAYOUT, layout_effect_sentence, layouts_outdated
+from backend.simulation.experiments import OUTDATED_LAYOUT, headline, layout_effect_sentence, layouts_outdated
 from backend.spaghetti.chart import (
     before_after_figure,
     heatmap_figure,
@@ -244,11 +245,13 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                          ai_text: str | None = None, experiment: ScenarioExperiment | None = None) -> dict:
     """14 bölümlük bağlam; TÜM sayılar kaynak nesnelerden okunur (hiçbir sayı elle yazılmaz).
 
-    opt=None: optimizasyon çalıştırılmadı (Önerilen Yerleşim / Karşılaştırma bölümleri bunu açıkça söyler).
+    opt=None: bu yerleşim için optimizasyon yok (Önerilen Yerleşim / Karşılaştırma bölümleri bunu açıkça söyler).
     """
     layout = project.layout
     if experiment is not None and experiment.layout_id != layout.id:
-        experiment = None                    # başka yerleşimin deneyi bu raporda kullanılmaz
+        experiment = None                    # başka yerleşimin deneyi ve optimizasyonu bu raporda kullanılmaz
+    if opt is not None and opt.baseline_layout_id != layout.id:
+        opt = None
     figs: dict[str, dict] = {}
     notes_global: list[str] = []
     if baseline_sim.layout_id != layout.id:
@@ -336,7 +339,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         bullets.append(f"Simülasyonda boş seyir {k.empty_travel_distance_m:.0f} m, yüklü taşıma "
                        f"{k.total_travel_distance_m:.0f} m (boş seyrin payı %{share:.1f}).")
     if opt is None:
-        bullets.append("Optimizasyon çalıştırılmadı; iyileştirme önerisi yok.")
+        bullets.append("Bu yerleşim için optimizasyon çalıştırılmadı; yerleşim önerisi yok.")
     elif best is None:
         bullets.append("Optimizasyon çalıştırıldı ancak en iyi alternatif belirlenmedi"
                        + (f" ({tr_text('; '.join(opt.infeasibility_notes))})." if opt.infeasibility_notes else "."))
@@ -348,6 +351,10 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
             f"{flow.total_distance_m_per_hour:.1f} -> {best.flow.total_distance_m_per_hour:.1f} m/saat ({red_txt}).")
         if opt.target_met is not None:
             bullets.append(f"Hedef azaltma {'sağlandı' if opt.target_met else 'SAĞLANAMADI'}.")
+    if experiment is not None:
+        bullets.append(f"Senaryo deneyi ({experiment.config.replications} tekrar): mevcut verim "
+                       f"{_comma(experiment.baseline.kpis.throughput_per_hour)} adet/saat; ayrıntı ve varsayımlar 10. bölümde.")
+        bullets.extend(headline(experiment))
     if not validation.valid:
         bullets.append("UYARI: mevcut layout doğrulamadan geçemedi; sonuçlar dikkatle yorumlanmalı.")
     sections.append(_section(2, "executive_summary", bullets=bullets))
@@ -460,7 +467,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     # 9 ---------------------------------------------------------------- Önerilen layout
     if opt is None:
         sections.append(_section(9, "proposed_layout", paragraphs=[
-            "Optimizasyon çalıştırılmadı; önerilen yerleşim yok."]))
+            "Bu yerleşim için optimizasyon çalıştırılmadı; önerilen yerleşim yok."]))
     else:
         alt_rows = [[a.id, a.name, algorithm_label(a.algorithm), a.objective, a.flow.total_distance_m_per_hour,
                      _reduction_pct(flow.total_distance_m_per_hour, a.flow.total_distance_m_per_hour),
@@ -489,7 +496,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
 
     # 10 --------------------------------------------------------------- Senaryo karşılaştırması
     if comparison is None:
-        why = "Optimizasyon çalıştırılmadı." if opt is None else (
+        why = "Bu yerleşim için optimizasyon çalıştırılmadı." if opt is None else (
             "En iyi alternatif yok." if best is None else "En iyi alternatifin simülasyon sonucu yok (sim=None).")
         sections.append(_section(10, "scenario_comparison", paragraphs=[f"Karşılaştırma yapılamadı: {why}"]))
     else:
@@ -499,12 +506,12 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         figs["heatmap_compare"] = {
             "caption": f"Saatlik doluluk: mevcut / {best.name} (ortak renk ölçeği)",
             "fig": time_grid_compare_figure(util_grid, compare_grid, ("Mevcut", best.name))}
-        repeated = layout_effect_sentence(experiment, best.layout)
+        effect = layout_effect_sentence(experiment, best.layout)
+        repeated = [f"Aynı yerleşimin {effect} Ayrıntı: {SCENARIO_TITLE}."] if effect else []
         sections.append(_section(10, "scenario_comparison", paragraphs=[
             f"Mevcut durum: {comparison.baseline_id}; senaryo: {comparison.scenario_id}. Aynı seed (CRN): "
             f"{'evet' if comparison.same_seed else 'HAYIR'}; seed {comparison.seed}; "
-            f"replikasyon {comparison.replications}."] + [tr_text(n) for n in comparison.notes]
-            + ([f"Aynı yerleşimin {repeated} Ayrıntı: {SCENARIO_TITLE}."] if repeated else []), tables=[
+            f"replikasyon {comparison.replications}."] + [tr_text(n) for n in comparison.notes] + repeated, tables=[
             _table("comparison", "KPI karşılaştırması",
                    ["KPI", "birim", "mevcut", "senaryo", "fark", "fark %", "daha iyi"],
                    [[kpi_label(d.name), d.unit, d.baseline, d.scenario, d.delta_abs, d.delta_pct,
@@ -524,7 +531,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                "flow.total_distance_m_per_hour"}
         main = [d for d in comparison.deltas if d.name in key]
         rows = [[kpi_label(d.name), d.unit, d.baseline, d.scenario, d.delta_pct] for d in main]
-        p11: list[str] = []
+        p11 = [n for n in comparison.notes if n == SINGLE_RUN_NOTE] + repeated        # tablo aynı tek koşudan gelir
         t11 = [_table("improvement", "Anahtar KPI'lar", ["KPI", "birim", "mevcut", "senaryo", "fark %"], rows,
                       internal=[d.name for d in main])]
         if not comparison.comparable:

@@ -1,4 +1,4 @@
-"""Kaynak senaryosu figürü: verim farkı (adet/saat) nokta + %95 güven aralığı.
+"""Senaryo figürü: verim farkı (adet/saat) nokta + %95 güven aralığı.
 
 Tüm sayılar ScenarioExperiment'ten okunur; hesap yapılmaz. Senaryo adları y ekseninde değil, her satırın üstünde
 yazılır: dar ekranda da kesilmez ve çizim alanı tam genişlikte kalır. Renk tek başına bilgi taşımaz, sonuç
@@ -7,6 +7,7 @@ ayrıca yazıyla belirtilir.
 from __future__ import annotations
 
 import html
+import re
 import textwrap
 
 import plotly.graph_objects as go
@@ -35,11 +36,17 @@ def verdict(delta: PairedDelta) -> str:
 _COLOR = {BETTER: theme.BLUE, WORSE: theme.ALERT, UNCLEAR: theme.FOG}
 
 
+def _name_lines(name: str) -> list[str]:
+    """Senaryo adının satırları; bir satıra sığan parantez içi ("(Alternatif 2)") bölünmez."""
+    glued = re.sub(r"\([^()]*\)", lambda m: m[0].replace(" ", "\u00a0") if len(m[0]) <= _WRAP else m[0], name)
+    return [line.replace("\u00a0", " ") for line in textwrap.wrap(glued, _WRAP)]
+
+
 def throughput_figure(exp: ScenarioExperiment, layout: Layout) -> go.Figure:
     """Ranking sırasıyla (en iyi üstte) senaryo başına verim farkı ve %95 aralığı."""
     by_id = {o.scenario.id: o for o in exp.outcomes}
     rows = [(by_id[i], by_id[i].delta("throughput_per_hour")) for i in exp.ranking]
-    labels = [textwrap.wrap(o.scenario.name, _WRAP) or [o.scenario.id] for o, _ in rows]
+    labels = [_name_lines(o.scenario.name) or [o.scenario.id] for o, _ in rows]
     heights = [(len(lines) + 1) * _LINE_PX + _DOT_PX for lines in labels]      # ad satırları + sonuç satırı + nokta
     total = sum(heights)
 

@@ -290,7 +290,7 @@ def test_cost_none_pipeline_comparison_and_agent_tool(demo_project, analysis, db
 def test_report_without_optimization_says_not_run(demo_project, analysis, tmp_path):
     ctx = builder.build_report_context(demo_project, analysis.baseline_sim, None)
     text = " ".join(" ".join(s["paragraphs"] + s["bullets"]) for s in ctx["sections"])
-    assert "Optimizasyon çalıştırılmadı" in text and "Karşılaştırma yapılamadı" in text
+    assert "optimizasyon çalıştırılmadı" in text and "Karşılaştırma yapılamadı" in text
     assert f"Tasarruf ve ROI {NOT_COMPUTED}" in text
     assert "best_alternative_id" not in ctx["numbers"]
     assert len(ctx["sections"]) == 14

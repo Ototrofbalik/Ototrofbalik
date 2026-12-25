@@ -629,7 +629,9 @@ def _scenario_form(ctx: Ctx) -> tuple[bool, list[ResourceScenario], str | None, 
         if ctx.sim is None:
             st.caption("Simülasyon çalıştırılınca darboğaz istasyonuna makine ekleme de önerilir.")
         if not alts:
-            st.caption("Optimize çalıştırılınca bulunan yeni yerleşimler de denenebilir.")
+            searched = ctx.opt and ctx.opt[1].baseline_layout_id == p.layout.id
+            st.caption("Son optimizasyon denenebilecek yeni bir yerleşim bulamadı." if searched else
+                       "Optimize çalıştırılınca bulunan yeni yerleşimler de denenebilir.")
         st.markdown("Kendi senaryonuz (mevcut adede göre fark; 0 = değişiklik yok)")
         resources = p.sim_config.resources
         c = st.columns(max(len(resources), 1))

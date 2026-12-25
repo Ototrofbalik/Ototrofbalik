@@ -1,4 +1,4 @@
-"""Kaynak senaryosu figürü: değerler deney nesnesinden, sıra ranking'den, renk anlamlılıktan gelir."""
+"""Senaryo figürü: değerler deney nesnesinden, sıra ranking'den, renk anlamlılıktan gelir."""
 from __future__ import annotations
 
 import pytest
@@ -49,16 +49,26 @@ def test_three_verdicts_have_three_colors(demo):
     assert [t.marker.color for t in throughput_figure(exp3, p.layout).data] == [c for *_, c in cases]
 
 
-def test_long_names_are_wrapped_not_truncated(demo):
+def _label_lines(demo, name: str) -> list[str]:
+    """İlk senaryoya bu ad verilince figürde yazan ad satırları (son satır sonuçtur, alınmaz)."""
     p, exp = demo
-    name = "+1 operatör, +1 forklift, +2 makine (Quality Control), +1 makine (Raw Material)"
     first = exp.outcomes[0]
     renamed = first.model_copy(update={"scenario": first.scenario.model_copy(update={"name": name})})
-    exp2 = exp.model_copy(update={"outcomes": [renamed, *exp.outcomes[1:]]})
-    fig = throughput_figure(exp2, p.layout)
-    text = next(a.text for a in fig.layout.annotations if a.text.startswith("+1 operatör, +1 forklift"))
-    lines = text.split("<br>")[:-1]
-    assert len(lines) > 1 and " ".join(lines) == name and "…" not in text
+    fig = throughput_figure(exp.model_copy(update={"outcomes": [renamed, *exp.outcomes[1:]]}), p.layout)
+    return fig.layout.annotations[exp.ranking.index(first.scenario.id)].text.split("<br>")[:-1]
+
+
+@pytest.mark.parametrize("name", [
+    "+1 operatör, +1 forklift, +2 makine (Quality Control), +1 makine (Raw Material)",
+    "+1 makine (Kalite kontrol ve son ölçüm istasyonu numara 12)",      # parantez tek satıra sığmaz
+])
+def test_long_names_are_wrapped_not_truncated(demo, name):
+    lines = _label_lines(demo, name)
+    assert len(lines) > 1 and " ".join(lines) == name and max(map(len, lines)) <= 40
+
+
+def test_short_parenthesis_stays_on_one_line(demo):
+    assert _label_lines(demo, "+1 operatör, yeni yerleşim (Alternatif 2)") == ["+1 operatör, yeni yerleşim", "(Alternatif 2)"]
 
 
 def test_verdict_and_formatting(demo):

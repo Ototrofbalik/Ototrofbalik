@@ -233,12 +233,7 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
     for r in base.resources:
         if r.utilization >= SATURATED_UTIL:
             out.append(f"Mevcut durumda {VEHICLE_TR[r.vehicle]} doluluğu %{_tr(r.utilization * 100, 0)}: kısıt bu kaynakta olabilir.")
-    top = ranked[0].delta("throughput_per_hour")
-    if top.significant and top.mean > 0:
-        out.append(f"Verimi en çok artıran: {ranked[0].scenario.name} ({signed(top.mean)} adet/saat, {_range(top)}).")
-    else:
-        out.append("Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı.")
-    out.extend(_leaner(ranked) + _layout_findings(ranked) + _machine_does_not_help(names, base, ranked))
+    out.extend([_top(ranked), *_leaner(ranked), *_layout_findings(ranked), *_machine_does_not_help(names, base, ranked)])
     flat = [o.scenario.name for o in ranked if not o.delta("throughput_per_hour").significant]
     if flat:
         out.append(f"Verimde anlamlı fark yok: {'; '.join(flat)}.")
@@ -249,6 +244,20 @@ def _findings(project: Project, base: SimResult, ranked: list[ScenarioOutcome]) 
     if b0 and b1 and b0 != b1:
         out.append(f"{ranked[0].scenario.name} ile darboğaz {names.get(b0, b0)} istasyonundan {names.get(b1, b1)} istasyonuna geçiyor.")
     return out
+
+
+def headline(exp: ScenarioExperiment) -> list[str]:
+    """Bulguların rapor özetine giren kısmı: en çok artıran, daha az değişiklikli seçenek, kaynak ile yerleşim farkı."""
+    by_id = {o.scenario.id: o for o in exp.outcomes}
+    ranked = [by_id[i] for i in exp.ranking]
+    return [_top(ranked), *_leaner(ranked), *_side_by_side(ranked)]
+
+
+def _top(ranked: list[ScenarioOutcome]) -> str:
+    d = ranked[0].delta("throughput_per_hour")
+    if d.significant and d.mean > 0:
+        return f"Verimi en çok artıran: {ranked[0].scenario.name} ({signed(d.mean)} adet/saat, {_range(d)})."
+    return "Denenen senaryoların hiçbiri verimi istatistiksel olarak anlamlı biçimde artırmadı."
 
 
 def _size(o: ScenarioOutcome) -> int:
@@ -283,22 +292,28 @@ def _adds(sc: ResourceScenario) -> tuple[dict[VehicleType, int], dict[str, int]]
     return ({v: n for v, n in sc.vehicle_delta.items() if n}, {w: n for w, n in sc.station_capacity_delta.items() if n})
 
 
+def _side_by_side(ranked: list[ScenarioOutcome]) -> list[str]:
+    """Tek başına yeni yerleşim ile en iyi tek kaynak ekleme arasındaki doğrudan fark; ikisi de işe yaramıyorsa boş."""
+    alone = next((o for o in ranked if o.scenario.layout is not None and not o.scenario.changes_resources), None)
+    single = next((o for o in ranked if o.scenario.layout is None and _size(o) == 1
+                   and 1 in [n for d in _adds(o.scenario) for n in d.values()]), None)
+    if not (alone and single and any((d := o.delta("throughput_per_hour")).significant and d.mean > 0 for o in (alone, single))):
+        return []
+    lose, win = (alone, single) if _pair(alone, single).mean > 0 else (single, alone)
+    d = _pair(lose, win)
+    if not d.significant:
+        return [f"{single.scenario.name} ile {alone.scenario.name} arasında verim açısından anlamlı fark yok."]
+    return [f"{win.scenario.name} seçeneği, {lose.scenario.name} seçeneğine göre saatte {_tr(d.mean)} adet daha fazla "
+            f"üretiyor ({_range(d)})."]
+
+
 def _layout_findings(ranked: list[ScenarioOutcome]) -> list[str]:
     """Yeni yerleşimin mesafe etkisi, tek kaynak eklemeyle yan yana farkı ve kaynak ekliyken ek katkısı."""
     new = [o for o in ranked if o.scenario.layout is not None]
     old = [o for o in ranked if o.scenario.layout is None]
     out = [_distance_sentence(o) for i, o in enumerate(new)
            if all(o.scenario.layout != x.scenario.layout for x in new[:i])]               # her yerleşim bir kez
-
-    alone = next((o for o in new if not o.scenario.changes_resources), None)
-    single = next((o for o in old if _size(o) == 1 and 1 in [n for d in _adds(o.scenario) for n in d.values()]), None)
-    if alone and single and any((d := o.delta("throughput_per_hour")).significant and d.mean > 0 for o in (alone, single)):
-        lose, win = (alone, single) if _pair(alone, single).mean > 0 else (single, alone)
-        d = _pair(lose, win)
-        out.append(f"{win.scenario.name} seçeneği, {lose.scenario.name} seçeneğine göre saatte {_tr(d.mean)} adet daha fazla "
-                   f"üretiyor ({_range(d)})." if d.significant else
-                   f"{single.scenario.name} ile {alone.scenario.name} arasında verim açısından anlamlı fark yok.")
-
+    out.extend(_side_by_side(ranked))
     for o in new:
         same = next((x for x in old if o.scenario.changes_resources and _adds(x.scenario) == _adds(o.scenario)), None)
         if same:

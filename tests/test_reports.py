@@ -161,6 +161,14 @@ def test_optional_optimization(project, baseline):
     assert "yapılamadı" in s10["paragraphs"][0]
 
 
+def test_optimization_of_another_layout_is_not_offered_again(project, baseline, opt):
+    """Alternatif uygulanınca mevcut yerleşim odur; eski optimizasyon onu yeniden "en iyi alternatif" diye önermemeli."""
+    ctx = builder.build_report_context(project, baseline["sim"], opt.model_copy(update={"baseline_layout_id": "onceki"}))
+    text = " ".join(t for s in ctx["sections"] for t in [*s["paragraphs"], *s["bullets"]])
+    assert not ctx["has_optimization"] and "En iyi alternatif" not in text
+    assert "Bu yerleşim için optimizasyon çalıştırılmadı" in text
+
+
 def test_assumptions_and_data_label(project, baseline):
     ctx = builder.build_report_context(project, baseline["sim"], None)
     ass = next(s for s in ctx["sections"] if s["id"] == "assumptions")
@@ -334,23 +342,43 @@ def test_experiment_of_another_layout_is_not_shown(project, baseline, experiment
 
 
 def test_repeated_run_effect_stands_next_to_the_single_run_comparison(project, baseline, opt):
-    """10. bölümdeki tek koşu farkının yanında, birebir aynı yerleşimin tekrarlı sonucu yazılır; başka yerleşiminki yazılmaz."""
+    """Tek koşu farkının geçtiği iki bölümde birebir aynı yerleşimin tekrarlı sonucu yazılır; başka yerleşiminki yazılmaz."""
     best = opt.alternatives[0]
+    single_run_sections = ("scenario_comparison", "improvement_kpis")
 
-    def text_and_notes(layout):
+    def report(layout):
         sc = ResourceScenario(id="lay", name="Yeni yerleşim (Alt 1)", layout=layout, layout_label="Alt 1")
         exp = run_scenario_experiment(project, baseline["routes"], ScenarioExperimentConfig(replications=4, scenarios=[sc]))
         ctx = builder.build_report_context(project, baseline["sim"], opt, experiment=exp)
-        s10 = next(s for s in ctx["sections"] if s["id"] == "scenario_comparison")
-        return " ".join(s10["paragraphs"]), " ".join(s10["sub"]["notes"]), exp.outcomes[0].delta("throughput_per_hour")
+        secs = {s["id"]: s for s in ctx["sections"]}
+        texts = {i: " ".join(secs[i]["paragraphs"]) for i in single_run_sections}
+        assert all("Tek koşu karşılaştırması" in t for t in texts.values())
+        return texts, " ".join(secs["scenario_comparison"]["sub"]["notes"]), exp.outcomes[0].delta("throughput_per_hour")
 
-    text, notes, d = text_and_notes(best.layout)
-    assert "Tek koşu karşılaştırması" in text and "önceki bir optimizasyondan" not in notes
-    assert f"4 tekrarlı denemede verim farkı {signed(d.mean)} adet/saat (%95 aralık {signed(d.lo)} ile {signed(d.hi)})" in text
+    texts, notes, d = report(best.layout)
+    want = f"4 tekrarlı denemede verim farkı {signed(d.mean)} adet/saat (%95 aralık {signed(d.lo)} ile {signed(d.hi)})"
+    assert all(want in t for t in texts.values()) and "önceki bir optimizasyondan" not in notes
     st = best.layout.workstations
     other = best.layout.model_copy(update={"workstations": [st[0].model_copy(update={"x": st[0].x + 0.1}), *st[1:]]})
-    text, notes, _ = text_and_notes(other)
-    assert "tekrarlı denemede" not in text and "önceki bir optimizasyondan" in notes
+    texts, notes, _ = report(other)
+    assert not any("tekrarlı denemede" in t for t in texts.values()) and "önceki bir optimizasyondan" in notes
+
+
+def test_summary_carries_the_main_scenario_findings(project, baseline, opt):
+    """Yalnız özeti okuyan, "operatör mü, yeni yerleşim mi" cevabını da görür; cümleler deneyin bulgularıyla aynıdır."""
+    alt = opt.alternatives[0].model_copy(update={"id": "demo-layout-v1-alt-1"})
+    cfg = ScenarioExperimentConfig(scenarios=suggest_scenarios(project, baseline["sim"], alt))
+    exp = run_scenario_experiment(project, baseline["routes"], cfg)
+
+    def summary(e):
+        ctx = builder.build_report_context(project, baseline["sim"], opt, experiment=e)
+        return next(s for s in ctx["sections"] if s["id"] == "executive_summary")["bullets"]
+
+    extra = [b for b in summary(exp) if b not in summary(None)]
+    assert extra[0].startswith("Senaryo deneyi (20 tekrar)") and extra[1:] == [f for f in exp.findings if f in extra]
+    for part in ("Verimi en çok artıran: ", "Daha az değişiklikle: ", f"{alt.short_name}) seçeneğine göre saatte"):
+        assert sum(part in b for b in extra) == 1, part
+    assert summary(exp.model_copy(update={"layout_id": "baska"})) == summary(None)
 
 
 def test_experiment_in_all_formats_matches_source(project, baseline, experiment, tmp_path):

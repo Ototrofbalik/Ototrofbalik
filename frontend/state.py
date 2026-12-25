@@ -130,7 +130,7 @@ def generate_report(project_id: str, formats: list[str], ai_text: str | None = N
         st.error("Rapor için önce bu layout'ta bir simülasyon çalıştırın (Run Simulation).")
         return False
     latest = services.get_latest_optimization(project_id)
-    opt = latest[1] if latest and latest[1].baseline_layout_id == project.layout.id else None
+    opt = latest[1] if latest else None                    # başka yerleşimin sonucunu rapor kurucusu eler
     experiment = services.get_latest_scenario_experiment(project_id, project.layout.id)
     out = REPORT_DIR / project_id
     try:
