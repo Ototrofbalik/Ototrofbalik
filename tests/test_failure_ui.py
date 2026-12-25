@@ -5,7 +5,12 @@ import pytest
 
 from backend import services
 from backend.analytics.bottleneck import analyze_bottlenecks
-from backend.analytics.machine_failures import SINGLE_RUN, describe, total_failures
+from backend.analytics.machine_failures import (
+    OUTDATED,
+    SINGLE_RUN,
+    describe,
+    total_failures,
+)
 from backend.schemas import (
     MachineFailure,
     OptimizationConfig,
@@ -191,7 +196,10 @@ def test_the_result_that_must_be_rerun_is_named(app):
     old = "Makine arıza değerleri değişti; bu sonuç eski değerlerle hesaplandı. {} yeniden çalıştırın."
     assert warned("Optimization") == [old.format("Optimizasyonu")]
     assert warned("Digital Twin") == [old.format("Simülasyonu")]
+    assert warned("Layout Designer") == [] and old.format("Simülasyonu") in ui._text(app)       # altındaki KPI tablosunun üstünde yazar
     services.run_simulation_for(PID)
+    ui._page(app, "Layout Designer")
+    assert OUTDATED not in ui._text(app)
     assert warned("Optimization") == [old.format("Optimizasyonu")]
     assert old.format("Optimizasyonu") in warned("Scenario Comparison")
     assert warned("Digital Twin") == []
@@ -203,6 +211,35 @@ def test_the_result_that_must_be_rerun_is_named(app):
     assert warned("Simulation") == [old.format("Simülasyonu")]
     [only] = warned("Optimization")
     assert "karşılaştırılamaz: koşuların makine arızası değerleri farklı" in only
+
+
+def test_optimization_page_does_not_quote_an_experiment_run_with_old_values(app):
+    services.run_optimization_for(PID, OptimizationConfig(iterations=30, seed=1))
+    services.run_scenario_experiment_for(PID, ScenarioExperimentConfig(replications=2, scenarios=[ResourceScenario(
+        id="lay", name="Yeni yerleşim", layout=services.get_best_alternative(PID).layout, layout_label="Alt 1")]))
+    ui._page(app, "Optimization")
+    assert "2 tekrarlı denemede" in ui._text(app)
+    services.save_failures(PID, {"drill": DRILL})
+    app.run()
+    assert "tekrarlı denemede" not in ui._text(app) and "yeni yerleşimi deneyin" in ui._text(app)
+
+
+def test_reports_page_names_the_outdated_results_before_a_report_is_made(app):
+    services.run_simulation_for(PID)
+    services.run_optimization_for(PID, OptimizationConfig(iterations=30, seed=1))
+    services.run_scenario_experiment_for(PID, ScenarioExperimentConfig(replications=2, scenarios=[
+        ResourceScenario(id="op", name="+1 operatör", vehicle_delta={VehicleType.OPERATOR: 1})]))
+
+    def warned() -> list[str]:
+        ui._page(app, "Reports")
+        return [w.value for w in app.warning if w.value.startswith("Makine arıza")]
+
+    assert warned() == []
+    services.save_failures(PID, {"drill": DRILL})
+    line = "Makine arıza değerleri değişti. Eski değerlerle hesaplanan: {}. Rapordan önce yeniden çalıştırın."
+    assert warned() == [line.format("simülasyon, optimizasyon, senaryolar")]
+    services.run_simulation_for(PID)
+    assert warned() == [line.format("optimizasyon, senaryolar")]
 
 
 def test_dashboard_twin_and_event_log_show_breakdowns(app):

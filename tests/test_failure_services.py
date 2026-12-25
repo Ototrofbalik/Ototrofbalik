@@ -8,7 +8,7 @@ from sqlalchemy import text
 from backend import services
 from backend.agent.tool_executor import ToolExecutor
 from backend.agent.tool_registry import ToolContext
-from backend.analytics.machine_failures import read_entries, to_entry
+from backend.analytics.machine_failures import OUTDATED, read_entries, to_entry
 from backend.database import configure_database
 from backend.database.session import session_scope
 from backend.schemas import MachineFailure, OptimizationConfig, ScenarioExperimentConfig, ToolStatus
@@ -170,6 +170,26 @@ def test_assistant_runs_use_the_projects_current_values(ex, db):
     assert services.get_latest_scenario_experiment(db.id)[1].baseline.sim.config.failures == DRILL
 
 
+def test_assistant_is_told_when_a_saved_result_used_other_values(ex, db):
+    """Değerler değişince asistan eski koşunun sayısını güncel sonuç gibi aktarmasın."""
+    def warnings(task: str) -> list[str | None]:
+        calls = [("get_simulation_metrics", {}), ("get_simulation_metrics", {"run_id": first}), ("analyze_bottlenecks", {}),
+                 ("compare_scenarios", {}), ("compare_scenarios", {"baseline_run_id": first, "scenario_run_id": first}),
+                 ("calculate_savings", {})]
+        results = [ex.execute(task, name, args) for name, args in calls]
+        assert all(r.status == ToolStatus.OK for r in results)
+        return [r.data.get("warning") for r in results]
+
+    first, _ = services.run_simulation_for(db.id)
+    services.run_optimization_for(db.id, OptimizationConfig(iterations=30, seed=1))
+    assert warnings("önce") == [None] * 6
+    services.save_failures(db.id, DRILL)
+    old = f"{OUTDATED} Yeniden çalıştırın."
+    assert warnings("değişince") == [old] * 6
+    services.run_simulation_for(db.id)
+    assert warnings("koşunca") == [None, old, None, old, old, old]                            # ilk koşu ve optimizasyon hâlâ eski
+
+
 @pytest.mark.parametrize(("hours", "minutes"), [(1.1, 4.1), (8.2, 0.7), (40, 45)])
 def test_the_same_value_is_stored_whichever_way_it_is_entered(ex, db, hours, minutes):
     """1,1 * 3600 = 3960,0000000000005. Kayıt bu farkı taşırsa formu değiştirmeden çalıştırmak eski sonuçları "eski değerlerle" gösterir."""
@@ -194,3 +214,4 @@ def test_system_prompt_forbids_guessing_failure_values():
 
     text_ = build_system_prompt()
     assert "mtbf_hours" in text_ and "tahmin etme" in text_
+    assert "warning" in text_ and "güncel diye aktarma" in text_

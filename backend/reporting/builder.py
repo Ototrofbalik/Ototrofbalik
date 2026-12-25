@@ -317,6 +317,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     if opt is not None and opt.baseline_layout_id != layout.id:
         opt = None
     costs = scenario_costs(experiment, project) if experiment else None
+    old_values = experiment is not None and outdated(experiment.baseline.sim, project)
     figs: dict[str, dict] = {}
     notes_global: list[str] = []
     if baseline_sim.layout_id != layout.id:
@@ -426,6 +427,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     if experiment is not None:
         bullets.append(f"Senaryo deneyi ({experiment.config.replications} tekrar): mevcut verim "
                        f"{_comma(experiment.baseline.kpis.throughput_per_hour)} adet/saat; ayrıntı ve varsayımlar 10. bölümde.")
+        if old_values:
+            bullets.append(f"UYARI: {OUTDATED} Senaryoları yeniden çalıştırın.")
         bullets.extend(headline(experiment) + (costs.headline if costs else []))
     if not validation.valid:
         bullets.append("UYARI: mevcut layout doğrulamadan geçemedi; sonuçlar dikkatle yorumlanmalı.")
@@ -587,7 +590,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         figs["heatmap_compare"] = {
             "caption": f"Saatlik doluluk: mevcut / {best.name} (ortak renk ölçeği)",
             "fig": time_grid_compare_figure(util_grid, compare_grid, ("Mevcut", best.name))}
-        effect = layout_effect_sentence(experiment, best.layout)
+        effect = None if old_values else layout_effect_sentence(experiment, best.layout)
         repeated = [f"Aynı yerleşimin {effect} Ayrıntı: {SCENARIO_TITLE}."] if effect else []
         sections.append(_section(10, "scenario_comparison", paragraphs=[
             f"Mevcut durum: {comparison.baseline_id}; senaryo: {comparison.scenario_id}. Aynı seed (CRN): "
@@ -630,7 +633,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                 ["tasarruf", sv["travel_cost_per_hour"]]]))
             p11.append("Tasarruf yalnız katedilen mesafe (yüklü + boş seyir) x birim maliyetten hesaplanır."
                        + (" Birim maliyetler VARSAYIMSALDIR." if project.cost.assumed else ""))
-            p11.append(layout_payback(costs, experiment, best.layout))
+            p11.append("ROI hesaplanamadı: senaryo deneyi eski arıza değerleriyle hesaplandı." if old_values
+                       else layout_payback(costs, experiment, best.layout))
         sections.append(_section(11, "improvement_kpis", paragraphs=p11, tables=t11))   # KPI değişim grafiği 10. bölümde
 
     # 12 --------------------------------------------------------------- AI

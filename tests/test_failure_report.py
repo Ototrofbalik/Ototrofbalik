@@ -120,16 +120,29 @@ def test_report_without_values_has_no_failure_numbers(plain):
 
 
 def test_report_marks_an_experiment_run_with_other_values(broken):
+    """Arıza değerleri deneyden sonra değiştiyse özet de uyarır; öteki sonuçların yanına eski deneyin sayısı yazılmaz."""
+    from backend.optimization.engine import optimize_layout
+
     p, r, _ = broken
+    opt = optimize_layout(p, OptimizationConfig(iterations=60, seed=1))
+    best = next(a for a in opt.alternatives if a.id == opt.best_alternative_id)
     cfg = ScenarioExperimentConfig(replications=2, scenarios=[
-        ResourceScenario(id="op", name="+1 operatör", vehicle_delta={VehicleType.OPERATOR: 1})])
-    routes = compute_routes(p.layout, derive_flow_edges(p))
-    plain_exp = run_scenario_experiment(_project(), routes, cfg)
-    block = section(builder.build_report_context(p, r, None, experiment=plain_exp), "scenario_comparison")["sub"]
-    assert "arıza değerleri değişti" in block["notes"][0]
-    same = run_scenario_experiment(p, routes, cfg)
-    block = section(builder.build_report_context(p, r, None, experiment=same), "scenario_comparison")["sub"]
-    assert not any("arıza değerleri değişti" in n for n in block["notes"])
+        ResourceScenario(id="op", name="+1 operatör", vehicle_delta={VehicleType.OPERATOR: 1}),
+        ResourceScenario(id="lay", name="Yeni yerleşim", layout=best.layout, layout_label="Alt 1")])
+
+    def report(values):
+        exp = run_scenario_experiment(_project(**values), compute_routes(p.layout, derive_flow_edges(p)), cfg)
+        ctx = builder.build_report_context(p, r, opt, experiment=exp)
+        near = "\n".join(t for i in ("scenario_comparison", "improvement_kpis") for t in section(ctx, i)["paragraphs"])
+        return section(ctx, "executive_summary")["bullets"], section(ctx, "scenario_comparison")["sub"]["notes"], near
+
+    warning, roi = f"UYARI: {OUTDATED} Senaryoları yeniden çalıştırın.", "senaryo deneyi eski arıza değerleriyle hesaplandı"
+    summary_bullets, notes, near = report({})
+    at = summary_bullets.index(warning)
+    assert summary_bullets[at - 1].startswith("Senaryo deneyi (2 tekrar)")                 # hangi sonuçtan söz ettiği belli olsun
+    assert notes[0] == OUTDATED and "tekrarlı denemede" not in near and roi in near
+    summary_bullets, notes, near = report(VALUES)
+    assert warning not in summary_bullets and OUTDATED not in notes and near.count("2 tekrarlı denemede") == 2 and roi not in near
 
 
 def test_savings_reason_names_the_different_failure_values(broken, plain):

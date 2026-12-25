@@ -547,25 +547,32 @@ def _scenario_costs(exp: Any, project: Project) -> dict[str, Any]:
             "message": f"{NOT_ENTERED} Kullanıcı bu değerleri Scenario Comparison sayfasındaki Maliyet ve kazanç bölümünde girer."}
 
 
-def _get_sim(ctx: ToolContext, run_id: int | None, project_id: str | None) -> tuple[int | None, Any]:
-    if run_id is not None:
-        return run_id, services.get_simulation(run_id)
-    sim = services.get_latest_sim(ctx.pid(project_id))
+def _old_values(project: Project, *sims: Any) -> dict[str, str]:
+    """Kayıtlı sonuç projedeki güncel arıza değerleriyle hesaplanmadıysa uyarı: asistan eski sayıyı güncel diye aktarmasın."""
+    from backend.analytics.machine_failures import OUTDATED, outdated
+
+    return {"warning": f"{OUTDATED} Yeniden çalıştırın."} if any(outdated(s, project) for s in sims) else {}
+
+
+def _get_sim(ctx: ToolContext, run_id: int | None, project_id: str | None) -> tuple[dict[str, Any], Any]:
+    """Çıktının başı (koşu kimliği, varsa uyarı) ve koşunun kendisi."""
+    pid = project_id or ctx.project_id
+    sim = services.get_simulation(run_id) if run_id is not None else services.get_latest_sim(ctx.pid(project_id))
     if sim is None:
         raise ToolError("NO_SIMULATION", "Bu layout için simülasyon yok; önce run_simpy_simulation çağırın.")
-    return None, sim
+    return {"run_id": run_id, **(_old_values(services.get_project(pid), sim) if pid else {})}, sim
 
 
 def _sim_metrics(ctx: ToolContext, a: GetSimulationMetricsArgs) -> HandlerOutput:
-    run_id, sim = _get_sim(ctx, a.run_id, a.project_id)
-    return HandlerOutput({"run_id": run_id, **_sim_summary(sim)})
+    head, sim = _get_sim(ctx, a.run_id, a.project_id)
+    return HandlerOutput({**head, **_sim_summary(sim)})
 
 
 def _bottlenecks(ctx: ToolContext, a: AnalyzeBottlenecksArgs) -> HandlerOutput:
     from backend.analytics.bottleneck import analyze_bottlenecks
 
-    run_id, sim = _get_sim(ctx, a.run_id, a.project_id)
-    return HandlerOutput({"run_id": run_id, "layout_id": sim.layout_id, "analysis": analyze_bottlenecks(sim)})
+    head, sim = _get_sim(ctx, a.run_id, a.project_id)
+    return HandlerOutput({**head, "layout_id": sim.layout_id, "analysis": analyze_bottlenecks(sim)})
 
 
 def _opt_config(a: _OptArgs) -> OptimizationConfig:
@@ -625,8 +632,9 @@ def _scenario_pair(ctx: ToolContext, a: _ScenarioSel) -> tuple[Any, Any, Any, An
     if a.baseline_run_id is not None or a.scenario_run_id is not None:
         if a.baseline_run_id is None or a.scenario_run_id is None:
             raise ToolError("INVALID_ARGS", "baseline_run_id ve scenario_run_id birlikte verilmeli.")
-        return (services.get_simulation(a.baseline_run_id), services.get_simulation(a.scenario_run_id),
-                None, None, project, {"baseline_run_id": a.baseline_run_id, "scenario_run_id": a.scenario_run_id})
+        b, s = services.get_simulation(a.baseline_run_id), services.get_simulation(a.scenario_run_id)
+        return (b, s, None, None, project,
+                {"baseline_run_id": a.baseline_run_id, "scenario_run_id": a.scenario_run_id, **_old_values(project, b, s)})
     if a.optimization_id is not None:
         opt_id, res = a.optimization_id, services.get_optimization(a.optimization_id)
     else:
@@ -642,7 +650,7 @@ def _scenario_pair(ctx: ToolContext, a: _ScenarioSel) -> tuple[Any, Any, Any, An
         raise ToolError("NO_SIMULATION", "Alternatif veya baseline simüle edilmemiş; simulate_alternatives=true "
                                          "ile optimizasyonu yeniden çalıştırın.")
     return (res.baseline_sim, alt.sim, res.baseline_flow, alt.flow, project,
-            {"optimization_id": opt_id, "alternative_id": alt_id})
+            {"optimization_id": opt_id, "alternative_id": alt_id, **_old_values(project, res.baseline_sim, alt.sim)})
 
 
 def _compare(ctx: ToolContext, a: CompareScenariosArgs) -> HandlerOutput:

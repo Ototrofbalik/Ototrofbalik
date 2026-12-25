@@ -672,7 +672,8 @@ def optimization(ctx: Ctx) -> None:
         st.caption("Verim değerleri tek koşudan gelir; yerleşimler arasındaki farkın büyüklüğü bu rastgele akışa özeldir.")
     if best is not None and _alternatives(ctx):        # uygulanmış alternatif artık "yeni" değildir
         ok, latest = state.guarded("Senaryo sonucu", services.get_latest_scenario_experiment, p.id, p.layout.id)
-        repeated = layout_effect_sentence(latest[1], best.layout) if ok and latest else None
+        current = ok and latest and not outdated(latest[1].baseline.sim, p)
+        repeated = layout_effect_sentence(latest[1], best.layout) if current else None
         st.caption(f"{labels.alt_label(best)}: {repeated}" if repeated else
                    "Verim farkını tekrarlı koşularla ve %95 aralığıyla görmek için Scenario Comparison sayfasında yeni yerleşimi deneyin.")
     if o.rationale:
@@ -969,9 +970,13 @@ def reports(ctx: Ctx) -> None:
         st.info("Rapor için önce bir simülasyon çalıştırın.")
     if ctx.opt is None:
         st.caption("Optimizasyon sonucu yok: ilgili bölümler 'çalıştırılmadı' olarak yazılır.")
-    if services.get_latest_scenario_experiment(p.id, p.layout.id) is None:
+    best, exp = services.get_best_alternative(p.id), services.get_latest_scenario_experiment(p.id, p.layout.id)
+    if exp is None:
         st.caption("Senaryo deneyi yok: rapor bu bölüme 'çalıştırılmadı' yazar. "
                    "Scenario Comparison sayfasından çalıştırabilirsiniz.")
+    used = {"simülasyon": ctx.sim, "optimizasyon": best and best.sim, "senaryolar": exp and exp[1].baseline.sim}
+    if old := [name for name, sim in used.items() if sim and outdated(sim, p)]:
+        st.warning(f"Makine arıza değerleri değişti. Eski değerlerle hesaplanan: {', '.join(old)}. Rapordan önce yeniden çalıştırın.")
     if st.button("Rapor üret", key="rep_go", disabled=not fmts):
         if state.generate_report(p.id, fmts, ai_text):
             st.rerun()
@@ -1027,6 +1032,8 @@ def bottom_panel(ctx: Ctx, page: str) -> None:
 
 
 def _bottom_tabs(ctx: Ctx) -> None:
+    if ctx.sim is not None and ctx.project is not None and outdated(ctx.sim, ctx.project):
+        st.caption(f"{OUTDATED} Simülasyonu yeniden çalıştırın.")
     t1, t2, t3 = st.tabs(["KPI tabloları", "Olay logu", "Karşılaştırma sonuçları"])
     with t1:
         if ctx.sim is None:
