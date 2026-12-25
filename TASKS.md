@@ -38,10 +38,10 @@ Kapı G2: merge + pytest + ruff.
 | W4-TWIN | simpy-engineer (Sonnet) | İkizde boş seyir animasyonu | Işınlanma 0, hız ve tutarlılık 20/20 |
 | W4-UI | frontend-reporting-engineer (Sonnet) | Senaryo bölümü, grafik, rapor bölümü | Gerçek deney, sayılar nesneyle birebir |
 
-## Dalga 5 — Yerleşimin senaryo olarak denenmesi ◐
+## Dalga 5 — Yerleşimin senaryo olarak denenmesi ☑
 | ID | Sahip | İş | Kabul |
 |---|---|---|---|
-| W5-LAYOUT | Master | Senaryoda tam yerleşim, yeniden rota, yan yana fark cümleleri, arayüz/rapor/araç | Bağımsız simülasyonla birebir, farklar el hesabıyla, bilerek konan 8 hata yakalanır |
+| W5-LAYOUT | Master | Senaryoda tam yerleşim, yeniden rota, yan yana fark cümleleri, arayüz/rapor/araç | Bağımsız simülasyonla birebir, farklar el hesabıyla, bilerek konan 20 hata yakalanır |
 
 ## Milestone eşleşmesi (master prompt §18)
 M1 Foundation = W1-BE+W2-AI iskeleti · M2 Layout+AI = W1-LR+W2-AI · M3 Spaghetti = W1-LR · M4 SimPy = W1-SIM · M5 Opt+Report = W2-OPT+W2-UI

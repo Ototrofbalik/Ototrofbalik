@@ -97,3 +97,36 @@ Son koşu (24 Aralık 2026): `ruff check .` temiz; `tests/` ve `tests/qa/` altı
 Tarayıcı kontrolü: 1440 ve 390 px genişlikte Dashboard, Simulation, Digital Twin (yalnız 1440), Optimization, Scenario Comparison ve Reports açıldı; JS hatası ve yatay taşma yok.
 Önceki sürümle (1744d87) oluşturulan veritabanı yeni kodda açıldı: eski kayıtlar "boş seyir modellenmedi" diye okunuyor, eski-yeni karşılaştırması `comparable=False` veriyor.
 Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).
+
+## Dalga 5 — yerleşimin senaryo olarak denenmesi
+Demo sonucu (20 tekrar, seed 42–61, işlem süreleri ±%20; mevcut 6.19 adet/saat, D_total 1540 m/saat):
+
+| Senaryo | Verim farkı (adet/saat) [%95 aralık] |
+|---|---|
+| Yeni yerleşim (Alternatif 2; D_total 528 m/saat, 7 istasyon taşınır) | +0.72 [0.61, 0.84] |
+| +1 operatör | +3.66 [3.35, 3.98] |
+| +1 operatör ve yeni yerleşim | +3.69 [3.38, 4.00] |
+| Doğrudan fark: +1 operatör eksi yeni yerleşim | +2.94 [2.62, 3.25] |
+| Yerleşimin, operatör ekliyken ek katkısı | +0.03 [0.001, 0.05] |
+
+Bu sayılar deney kodu kullanılmadan yeniden hesaplandı: senaryolar elle kuruldu, aralık SciPy'nin eşleştirilmiş t testinden (`ttest_rel`) alındı. Tarayıcıdan kaydedilen deneyle en büyük fark 4e-16.
+
+| Kontrol | Kanıt |
+|---|---|
+| Yerleşimli senaryo, o yerleşimle elle kurulan simülasyonla ve akış metriğiyle birebir | `tests/test_scenario_layout.py` |
+| İki senaryo arasındaki fark, iki ayrı aralıktan değil replikasyon çiftlerinden; cümleler elle verilen sayılarla sınanır | `tests/test_scenario_layout.py` |
+| Geçersiz veya istasyon özelliği de değişmiş yerleşim, koşu başlamadan adıyla reddedilir | `tests/test_scenario_layout.py` |
+| Tekrarlı sonuç yalnız birebir aynı yerleşime yazılır; eski optimizasyondan gelen yerleşim uyarıyla gösterilir | `tests/test_scenario_ui.py`, `tests/test_reports.py` |
+| Testlerin hatayı yakaladığı | Bilerek konan 20 hatanın (8 hesap, 12 arayüz ve rapor) hepsi yakalandı; biri ilk denemede kaçtı, test genişletildi (tek seferlik deneme) |
+
+Bu sırada bulunan ve düzeltilen hatalar:
+- Asistanın ürettiği rapor, uygulanmış alternatifi yeniden "en iyi alternatif" diye öneriyordu (880 -> 880 m/saat). Başka yerleşimin optimizasyonunu artık rapor kurucusu eler.
+- Raporun 11. bölümü tek koşudaki verim artışını (+%45) uyarısız tekrarlıyordu. Uyarı ve varsa 20 tekrarlı sonuç eklendi; özet bölümü de deneyin ana bulgularını yazar.
+
+Kapsam dışı: istasyonları taşımanın maliyeti ve taşıma sırasındaki üretim duruşu.
+Bilinen tutarsızlık: rapor ve ekran tabloları ondalığı noktayla (7,971.55), senaryo bölümü virgülle (+4,07) yazar.
+
+Son koşu (25 Aralık 2026): `ruff check .` temiz; 36 dosyada 576 testin hepsi geçti (dosya başına ayrı süreç, 4 paralel).
+Tarayıcı kontrolü: 1440 ve 390 px genişlikte Scenario Comparison ve Optimization, ayrıca 390 px'te Reports açıldı; JS hatası ve yatay taşma yok.
+Önceki sürümle (3457699) oluşturulan veritabanı yeni kodda açıldı; eski senaryo kayıtları ekranda ve raporda sorunsuz.
+Çalıştırılmadı: `tests/manual/test_gemini_live.py` (gerçek Gemini anahtarı ister).
