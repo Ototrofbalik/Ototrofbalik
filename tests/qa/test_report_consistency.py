@@ -103,6 +103,7 @@ def test_html_kpi_table_equals_simresult(html, analysis):
     k = analysis.baseline_sim.kpis.model_dump()
     rows = {r[0]: r[1] for r in html.tables["KPI'lar (mevcut durum)"][1:]}
     assert set(rows) == {kpi_label(n) for n in k} and len(rows) == len(k)
+    assert rows.pop(kpi_label("avg_repair_wait_s")) == "modellenmedi" and k.pop("avg_repair_wait_s") == 0   # demoda arıza değeri yok
     for name, v in k.items():
         assert num(rows[kpi_label(name)]) == pytest.approx(v, abs=0.006), name      # tablo 2 ondalık gösterir
     assert num(rows[kpi_label("completed")]) == analysis.baseline_sim.kpis.completed == 42

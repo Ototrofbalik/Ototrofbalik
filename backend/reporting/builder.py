@@ -27,10 +27,20 @@ from backend.analytics.bottleneck import (
 from backend.analytics.heatmap_figures import from_to_figure, time_grid_compare_figure, time_grid_figure
 from backend.analytics.heatmaps import (
     from_to_matrix,
+    station_time_down,
     station_time_queue,
     station_time_utilization,
 )
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.machine_failures import (
+    OUTDATED,
+    failures_modelled,
+    in_layout,
+    outdated,
+    station_down,
+    summary,
+    to_entry,
+)
 from backend.analytics.number_format import exact
 from backend.analytics.scenario_costs import (
     NEEDS_RERUN,
@@ -110,10 +120,14 @@ def _section(no: int, sid: str, *, paragraphs: list[str] | None = None, bullets:
 
 
 def _fig_utilization(sim: SimResult) -> go.Figure:
-    fig = go.Figure(go.Bar(x=[s.station_id for s in sim.stations], y=[s.utilization * 100 for s in sim.stations],
-                           marker_color=theme.BLUE))
-    fig.update_layout(title={"text": "İstasyon kullanım oranı (%)", "x": 0.01}, yaxis_title="%",
-                      margin={"l": 50, "r": 20, "t": 50, "b": 40})
+    x, down, title = [s.station_id for s in sim.stations], station_down(sim), "İstasyon kullanım oranı (%)"
+    fig = go.Figure(go.Bar(x=x, y=[s.utilization * 100 for s in sim.stations], marker_color=theme.BLUE))
+    if down:
+        fig.add_bar(x=x, y=[down.get(i, (0, 0))[0] * 100 for i in x], marker_color=theme.FOG)
+        fig.update_layout(barmode="stack", showlegend=False)
+        title += "<br><span style='font-size:12px'>üstteki gri bölüm = arızada geçen süre</span>"
+    fig.update_layout(title={"text": title, "x": 0.01}, yaxis_title="%",
+                      margin={"l": 50, "r": 20, "t": 70 if down else 50, "b": 40})
     style_figure(fig)
     fig.update_xaxes(showgrid=False)
     return fig
@@ -238,8 +252,9 @@ NO_EXPERIMENT = ("Senaryo deneyi çalıştırılmadı: bu yerleşim için kayıt
                  "Sonuç tahmin edilmez.")
 
 
-def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, alternatives: list[LayoutAlternative],
+def _scenario_block(exp: ScenarioExperiment | None, project: Project, alternatives: list[LayoutAlternative],
                     figs: dict[str, dict]) -> dict:
+    layout = project.layout
     block: dict[str, Any] = {"id": "resource_scenarios", "title": SCENARIO_TITLE, "sheet": "Senaryolar", "paragraphs": [],
                              "bullets": [], "tables": [], "figures": [], "notes": [], "figures_first": True}
     if exp is None:
@@ -249,8 +264,9 @@ def _scenario_block(exp: ScenarioExperiment | None, layout: Layout, alternatives
                          "fig": throughput_figure(exp, layout)}
     table = _table("scenarios", "Senaryo sonuçları", SCENARIO_COLUMNS, scenario_rows(exp, layout))
     table |= {"xl": _scenario_numeric(exp, layout), "number_format": "0.00"}
-    outdated = [OUTDATED_LAYOUT] if layouts_outdated(exp, alternatives) else []
-    block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=[*outdated, *exp.notes])
+    stale = [OUTDATED] if outdated(exp.baseline.sim, project) else []
+    stale += [OUTDATED_LAYOUT] if layouts_outdated(exp, alternatives) else []
+    block.update(bullets=list(exp.findings), tables=[table], figures=["scenarios"], notes=[*stale, *exp.notes])
     return block
 
 
@@ -306,6 +322,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     if baseline_sim.layout_id != layout.id:
         notes_global.append(
             f"UYARI: baseline simülasyonu layout '{baseline_sim.layout_id}' için, proje layout'u '{layout.id}'.")
+    if outdated(baseline_sim, project):
+        notes_global.append(f"UYARI: {OUTDATED} Simülasyonu yeniden çalıştırın.")
 
     validation = validate_layout(layout)
     edges = project.flow_edges or derive_flow_edges(project)
@@ -353,6 +371,8 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     util_grid = station_time_utilization(baseline_sim, layout, 3600.0)
     queue_avg_grid = station_time_queue(baseline_sim, layout, 3600.0, "avg")
     queue_max_grid = station_time_queue(baseline_sim, layout, 3600.0, "max")
+    failures = failures_modelled(baseline_sim)
+    down, down_grid = station_down(baseline_sim), station_time_down(baseline_sim, layout, 3600.0) if failures else None
     ft_matrix = from_to_matrix(layout, flow, order=route_order)
 
     sections: list[dict] = []
@@ -387,6 +407,9 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         share = empty_travel_share(k.total_travel_distance_m, k.empty_travel_distance_m) * 100
         bullets.append(f"Simülasyonda boş seyir {k.empty_travel_distance_m:.0f} m, yüklü taşıma "
                        f"{k.total_travel_distance_m:.0f} m (boş seyrin payı %{share:.1f}).")
+    if failures:
+        bullets.append(f"Makine arızaları: {summary(baseline_sim, layout)}."
+                       + (" Tek koşudur; arıza sayısı ve etkisi şansa bağlıdır." if baseline_sim.config.replications == 1 else ""))
     if opt is None:
         bullets.append("Bu yerleşim için optimizasyon çalıştırılmadı; yerleşim önerisi yok.")
     elif best is None:
@@ -466,22 +489,26 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
             ["İşlem süresi değişkenliği", variability_label(cfg.processing_variability)]]),
         _table("resources", "Kaynaklar", ["Araç", "adet", "hız (m/s)", "yükleme (s)", "boşaltma (s)"],
                [[vehicle_label(r.vehicle.value), r.count, r.speed_mps, r.load_time_s, r.unload_time_s] for r in cfg.resources]),
+        *([_table("failures", "Makine arızaları (girilen ortalamalar)",
+                  ["istasyon", "arıza aralığı (saat)", "tamir süresi (dakika)"],
+                  [[i, *to_entry(f)] for i, f in in_layout(layout, cfg.failures).items()])] if failures else []),
         _table("products", "Ürünler", ["kimlik", "ad", "varış/saat", "parti", "rota"],
                [[p.id, p.name, p.arrival_rate_per_hour, p.batch_size, " > ".join(s.station_id for s in p.route)]
                 for p in project.products])]))
 
     # 7 ---------------------------------------------------------------- Sim sonuçları
     kpi_values = k.model_dump()
-    unmodelled = () if empty_modelled else ("empty_travel_distance_m", "avg_empty_wait_s")
+    unmodelled = (() if empty_modelled else ("empty_travel_distance_m", "avg_empty_wait_s")) + (
+        () if failures else ("avg_repair_wait_s",))
     kpi_rows = [[kpi_label(n), "modellenmedi" if n in unmodelled else v, _kpi_unit(n)] for n, v in kpi_values.items()]
     et = Counter(e.type.value for e in baseline_sim.events)
     t7 = [
         _table("kpis", "KPI'lar (mevcut durum)", ["KPI", "değer", "birim"], kpi_rows, internal=list(kpi_values)),
         _table("station_stats", "İstasyon istatistikleri",
-               ["istasyon", "kullanım", "ort. kuyruk bekleme (s)", "maks. kuyruk", "işlenen", "ort. işlem (s)",
-                "ort. hazırlık (s)"],
-               [[s.station_id, s.utilization, s.avg_queue_wait_s, s.max_queue_len, s.processed, s.avg_process_s,
-                 s.avg_setup_s] for s in baseline_sim.stations]),
+               ["istasyon", "kullanım", *(["arızada", "arıza sayısı"] if failures else []), "ort. kuyruk bekleme (s)",
+                "maks. kuyruk", "işlenen", "ort. işlem (s)", "ort. hazırlık (s)"],
+               [[s.station_id, s.utilization, *(down.get(s.station_id, (None, None)) if failures else ()), s.avg_queue_wait_s,
+                 s.max_queue_len, s.processed, s.avg_process_s, s.avg_setup_s] for s in baseline_sim.stations]),
         _table("resource_stats", "Kaynak istatistikleri",
                ["araç", "kullanım", "yüklü mesafe (m)", "meşgul (s)", "boş seyir (m)"],
                [[vehicle_label(r.vehicle.value), r.utilization, r.distance_m, r.busy_s,
@@ -496,8 +523,11 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
     figs["util"] = {"caption": "İstasyon kullanım oranları", "fig": _fig_utilization(baseline_sim)}
     figs["heatmap_util"] = {"caption": "Saatlik doluluk (istasyon × zaman, replikasyon 0)",
                             "fig": time_grid_figure(util_grid, "Saatlik doluluk")}
+    if down_grid:
+        figs["heatmap_down"] = {"caption": "Saatlik arıza (istasyon × zaman, replikasyon 0)",
+                                "fig": time_grid_figure(down_grid, "Saatlik arıza")}
     sections.append(_section(7, "sim_results", paragraphs=[tr_text(n) for n in baseline_sim.notes], tables=t7,
-                             figures=["util", "heatmap_util"]))
+                             figures=["util", "heatmap_util", *(["heatmap_down"] if down_grid else [])]))
 
     # 8 ---------------------------------------------------------------- Darboğaz
     figs["time_breakdown"] = {"caption": "Süre ayrışımı", "fig": _fig_time_breakdown(bn)}
@@ -505,8 +535,10 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                              "fig": time_grid_figure(queue_avg_grid, "Saatlik ortalama kuyruk")}
     sections.append(_section(8, "bottleneck", bullets=list(bn["findings"]), tables=[
         _table("bottleneck_ranking", "Darboğaz sıralaması",
-               ["sıra", "istasyon", "skor", "kullanım", "ort. kuyruk bekleme (s)", "maks. kuyruk", "doygun"],
-               [[r["rank"], r["station_id"], r["score"], r["utilization"], r["avg_queue_wait_s"], r["max_queue_len"],
+               ["sıra", "istasyon", "skor", "kullanım", *(["arızada"] if failures else []), "ort. kuyruk bekleme (s)",
+                "maks. kuyruk", "doygun"],
+               [[r["rank"], r["station_id"], r["score"], r["utilization"],
+                 *([down.get(r["station_id"], (None,))[0]] if failures else []), r["avg_queue_wait_s"], r["max_queue_len"],
                  r["saturated"]] for r in bn["ranking"]]),
         _table("resource_constraints", "Kaynak kısıtları", ["araç", "kullanım", "yüklü mesafe (m)", "doygun"],
                [[vehicle_label(r["vehicle"]), r["utilization"], r["distance_m"], r["saturated"]]
@@ -568,7 +600,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                    internal=[d.name for d in comparison.deltas])],
             figures=["kpi_deltas", "heatmap_compare"]))
 
-    sections[-1]["sub"] = _scenario_block(experiment, layout, opt.alternatives if opt else [], figs)
+    sections[-1]["sub"] = _scenario_block(experiment, project, opt.alternatives if opt else [], figs)
     if experiment is not None:
         sections[-1]["sub"]["sub"] = _cost_block(experiment, costs, project)
 
@@ -586,7 +618,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         t11 = [_table("improvement", "Anahtar KPI'lar", ["KPI", "birim", "mevcut", "senaryo", "fark %"], rows,
                       internal=[d.name for d in main])]
         if not comparison.comparable:
-            p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: koşulardan yalnız birinde boş seyir modellendi.")
+            p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: {comparison.mismatch}.")
         elif project.cost is None or comparison.savings is None:
             p11.append(f"Tasarruf ve ROI {NOT_COMPUTED}: proje için maliyet verisi (CostConfig) tanımlı değil.")
         else:
@@ -652,6 +684,9 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
         "Isı haritası doluluk tanımı: dilimdeki işlem meşguliyeti / (kapasite × dilim uzunluğu). Meşguliyet, "
         "simülasyon olay logundaki PROCESS_STARTED ile PROCESS_FINISHED olayları arasındaki süredir (hazırlık "
         "süresi dahil); ufukta yarım kalan işlem süre sonunda kesilir. Yalnız replikasyon 0 olay logu kullanılır.",
+        *(["Arızada geçen süre: MACHINE_FAILED ile MACHINE_REPAIRED olayları arasındaki süre / (kapasite × dilim uzunluğu). Bu süre "
+           "doluluğa girmez; tamirden sonra operatör beklenen süre ikisine de girmez. Arıza değeri girilmeyen istasyonda bu sayılar "
+           "\"—\" yazılır."] if failures else []),
         "Isı haritası kuyruk tanımı: QUEUE_ENTERED ile PROCESS_STARTED olayları arasında bekleyen parti sayısıdır; "
         "istasyon kaynağını bekleyenleri ve operatör bekleyenleri birlikte sayar. Simülasyonun raporladığı en "
         "büyük kuyruk (maks. kuyruk) yalnız istasyon kaynağının kuyruğunu giriş anında sayar, operatör "
@@ -674,6 +709,7 @@ def build_report_context(project: Project, baseline_sim: SimResult, opt: Optimiz
                      "routes": routes, "best_routes": best_routes, "comparison": comparison,
                      "validation": validation,
                      "util_grid": util_grid, "queue_avg_grid": queue_avg_grid, "queue_max_grid": queue_max_grid,
+                     "down_grid": down_grid,
                      "from_to": ft_matrix, "experiment": experiment},
     }
 

@@ -305,7 +305,7 @@ def export_excel(ctx: dict, out_dir: Path) -> Path:
                 r += 1
         _autowidth(ws)
 
-    sheet("Proje", ["project_info", "sim_config", "resources", "products"])
+    sheet("Proje", ["project_info", "sim_config", "resources", "failures", "products"])
     sheet("KPI", ["kpis", "improvement", "savings", "ci95"], note_from="improvement_kpis")
     sheet("İstasyonlar", ["stations", "station_stats", "resource_stats", "validation"])
     sheet("From-To", ["from_to", "vehicle_distance"])
@@ -403,6 +403,13 @@ def _heatmap_sheets(wb: Any, ctx: dict) -> None:
     _grid_block(ws, o["queue_max_grid"], "Saatlik en büyük kuyruk (adet)", r, "adet, en büyük")
     _autowidth(ws)
 
+    if o["down_grid"]:
+        ws = wb.create_sheet("Saatlik Arıza")
+        if label:
+            ws.cell(row=1, column=1, value=label)
+        _grid_block(ws, o["down_grid"], "Saatlik arızada geçen süre (oran 0–1)", start, "oran 0–1")
+        _autowidth(ws)
+
     ws = wb.create_sheet("From-To Matrisi")
     if label:
         ws.cell(row=1, column=1, value=label)
@@ -433,7 +440,7 @@ def export_png(ctx: dict, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     wanted = {"layout_current": "layout_current", "spaghetti_current": "spaghetti_current",
               "layout_proposed": "layout_proposed", "before_after": "before_after",
-              "heatmap_util": "heatmap_util", "scenarios": "senaryolar", "heatmap_queue": "heatmap_queue",
+              "heatmap_util": "heatmap_util", "heatmap_down": "heatmap_down", "scenarios": "senaryolar", "heatmap_queue": "heatmap_queue",
               "heatmap_from_to": "heatmap_from_to", "heatmap_compare": "heatmap_compare"}
     paths: list[Path] = []
     for key, stem in wanted.items():

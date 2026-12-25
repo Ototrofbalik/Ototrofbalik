@@ -17,6 +17,7 @@ _EVENT = {
     "process_finished": "İşlem bitti", "transport_requested": "Taşıma istendi",
     "empty_travel_started": "Boş gidiş başladı", "empty_travel_completed": "Boş gidiş bitti",
     "transport_started": "Taşıma başladı", "transport_completed": "Taşıma tamamlandı",
+    "machine_failed": "Makine bozuldu", "machine_repaired": "Tamir bitti", "process_resumed": "İşleme devam edildi",
     "entity_completed": "Ürün tamamlandı",
 }
 _MODE = {"network": "koridor ağı", "euclidean": "kuş uçuşu", "manhattan": "Manhattan"}

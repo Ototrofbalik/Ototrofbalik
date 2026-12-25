@@ -48,6 +48,13 @@ def total_down_hours(sim: SimResult, layout: Layout) -> float:
     return sum(s.down_share * capacity.get(s.station_id, 0) for s in sim.stations) * window / 3600
 
 
+def summary(sim: SimResult, layout: Layout) -> str:
+    """'3 arıza, toplam 2,3 makine saati duruş'"""
+    mean = "tekrar başına ortalama " if sim.config.replications > 1 else ""
+    return (f"{mean}{exact(round(total_failures(sim), 1))} arıza, toplam {exact(round(total_down_hours(sim, layout), 1))} "
+            "makine saati duruş")
+
+
 def station_down(sim: SimResult) -> dict[str, tuple[float, float]]:
     """Değer girilen istasyon -> (arızada geçen pay, arıza sayısı). Değer girilmeyen istasyonun arızası bilinmez, 0 sayılmaz."""
     if not failures_modelled(sim):

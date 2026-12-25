@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from backend.analytics.kpi_labels import kpi_label
+from backend.analytics.machine_failures import failures_modelled, summary
 from backend.pipeline import FacilityAnalysis, analyze_facility
 from backend.schemas import Project
 
@@ -60,6 +61,8 @@ def summarize_analysis(a: FacilityAnalysis, project: Project, notes: list[str] |
                  f"{k.avg_cycle_time_s:.1f} s, ortalama WIP {k.avg_wip:.2f}.")
         bn = a.bottlenecks.get("bottleneck_station_id") or a.baseline_sim.bottleneck_station_id
         names = {w.id: w.name for w in project.layout.workstations}
+        if failures_modelled(a.baseline_sim):
+            L.append(f"- Makine arızaları: {summary(a.baseline_sim, project.layout)}.")
         L.append(f"- Darboğaz istasyonu: {f'{names.get(bn, bn)} ({bn})' if bn else 'belirlenemedi'}.")
         if a.baseline_sim.not_modelled:
             L.append("- Modellenmeyenler: " + ", ".join(a.baseline_sim.not_modelled) + ".")
