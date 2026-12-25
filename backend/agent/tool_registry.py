@@ -458,8 +458,8 @@ def _run_sim(ctx: ToolContext, a: RunSimulationArgs) -> HandlerOutput:
 
 
 def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> HandlerOutput:
-    from backend.schemas import ResourceScenario, ScenarioExperimentConfig, VehicleType
-    from backend.simulation.experiments import scenario_name
+    from backend.schemas import ScenarioExperimentConfig, VehicleType
+    from backend.simulation.experiments import make_scenario
 
     pid, project = _project(ctx, a.project_id)
     if a.scenarios:
@@ -475,10 +475,7 @@ def _resource_scenarios(ctx: ToolContext, a: RunResourceScenariosArgs) -> Handle
             stn = {x.station_id: x.machine_delta} if x.station_id and x.machine_delta else {}
             if not veh and not stn and not x.best_layout:
                 raise ToolError("INVALID_ARGS", f"{i}. senaryoda değişiklik yok.")
-            alt = best if x.best_layout else None
-            label = alt.short_name if alt else None
-            scs.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, veh, stn, label), vehicle_delta=veh,
-                                        station_capacity_delta=stn, layout=alt.layout if alt else None, layout_label=label))
+            scs.append(make_scenario(project, f"sc-{i}", veh, stn, best if x.best_layout else None))
     else:
         scs = services.suggest_resource_scenarios(pid)
     if not scs:

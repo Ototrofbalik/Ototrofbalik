@@ -40,7 +40,7 @@ from backend.simulation.experiments import (
     OUTDATED_LAYOUT,
     layout_effect_sentence,
     layouts_outdated,
-    scenario_name,
+    make_scenario,
 )
 from backend.spaghetti.chart import before_after_figure, heatmap_figure, layout_figure, spaghetti_figure
 from frontend import actions, ai_panel, hero, labels, state
@@ -658,13 +658,11 @@ def _scenario_form(ctx: Ctx) -> tuple[bool, list[ResourceScenario], str | None, 
     vehicles = {k: n for k, n in vehicle_delta.items() if n}
     stations = {station: machines} if machines else {}
     alt = alts.get(chosen)
-    layout, label = (alt.layout, alt.short_name) if alt else (None, None)
     scenarios = list(picked)
-    same = any({k: n for k, n in s.vehicle_delta.items() if n} == vehicles
-               and {k: n for k, n in s.station_capacity_delta.items() if n} == stations and s.layout == layout for s in scenarios)
-    if (vehicles or stations or alt) and not same:
-        scenarios.append(ResourceScenario(id="custom", name=scenario_name(p, vehicles, stations, label), vehicle_delta=vehicles,
-                                          station_capacity_delta=stations, layout=layout, layout_label=label))
+    if vehicles or stations or alt:
+        custom = make_scenario(p, "custom", vehicles, stations, alt)
+        if all((s.vehicle_delta, s.station_capacity_delta, s.layout) != (vehicles, stations, custom.layout) for s in picked):
+            scenarios.append(custom)
     error = None if scenarios else "En az bir senaryo işaretleyin veya kendi senaryonuzda bir fark girin."
     return sent, scenarios, error, reps
 

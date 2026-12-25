@@ -44,31 +44,32 @@ def scenario_name(project: Project, vehicle_delta: dict[VehicleType, int], stati
     return ", ".join(parts)
 
 
+def make_scenario(project: Project, sid: str, vehicle_delta: dict[VehicleType, int], station_delta: dict[str, int],
+                  alt: LayoutAlternative | None = None) -> ResourceScenario:
+    """Adı içeriğinden türetilmiş senaryo; `alt` verilirse o alternatifin yerleşimiyle denenir."""
+    label = alt.short_name if alt else None
+    return ResourceScenario(id=sid, name=scenario_name(project, vehicle_delta, station_delta, label), vehicle_delta=vehicle_delta,
+                            station_capacity_delta=station_delta, layout=alt.layout if alt else None, layout_label=label)
+
+
 def suggest_scenarios(project: Project, baseline: SimResult | None = None,
                       best: LayoutAlternative | None = None) -> list[ResourceScenario]:
     """Başlangıç önerisi: her kaynak türüne +1; simülasyon varsa darboğaz istasyonuna +1 makine ve
     bununla en dolu kaynağın birlikte artırılması. `best` (optimizasyonun en iyi alternatifi) verilirse yeni yerleşim
     tek başına ve en dolu kaynakla birlikte. Sonuç vaat etmez; yalnız denenecek seçenekleri kurar."""
-    combos: list[tuple[dict[VehicleType, int], dict[str, int]]] = [
-        ({r.vehicle: 1}, {}) for r in project.sim_config.resources if r.count > 0]
+    combos: list[tuple[dict[VehicleType, int], dict[str, int], LayoutAlternative | None]] = [
+        ({r.vehicle: 1}, {}, None) for r in project.sim_config.resources if r.count > 0]
     top = max(baseline.resources, key=lambda r: r.utilization) if baseline and baseline.resources else None
-    ids = {w.id for w in project.layout.workstations}
     bid = baseline.bottleneck_station_id if baseline else None
-    if bid in ids:
-        combos.append(({}, {bid: 1}))
+    if bid in {w.id for w in project.layout.workstations}:
+        combos.append(({}, {bid: 1}, None))
         if top:
-            combos.append(({top.vehicle: 1}, {bid: 1}))
-    plain = len(combos)
+            combos.append(({top.vehicle: 1}, {bid: 1}, None))
     if best is not None:
-        combos.append(({}, {}))
+        combos.append(({}, {}, best))
         if top:
-            combos.append(({top.vehicle: 1}, {}))
-    out = []
-    for i, (v, s) in enumerate(combos, 1):
-        label = best.short_name if best is not None and i > plain else None
-        out.append(ResourceScenario(id=f"sc-{i}", name=scenario_name(project, v, s, label), vehicle_delta=v, station_capacity_delta=s,
-                                    layout=best.layout if best is not None and label else None, layout_label=label))
-    return out
+            combos.append(({top.vehicle: 1}, {}, best))
+    return [make_scenario(project, f"sc-{i}", *c) for i, c in enumerate(combos, 1)]
 
 
 def _check_layout(current: Layout, sc: ResourceScenario) -> Layout:
@@ -277,41 +278,46 @@ def _pair(a: ScenarioOutcome, b: ScenarioOutcome) -> PairedDelta:
     return next(d for d in paired_deltas(a.sim, b.sim) if d.name == "throughput_per_hour")
 
 
+def _adds(sc: ResourceScenario) -> tuple[dict[VehicleType, int], dict[str, int]]:
+    """Sıfır olmayan adet farkları."""
+    return ({v: n for v, n in sc.vehicle_delta.items() if n}, {w: n for w, n in sc.station_capacity_delta.items() if n})
+
+
 def _layout_findings(ranked: list[ScenarioOutcome]) -> list[str]:
     """Yeni yerleşimin mesafe etkisi, tek kaynak eklemeyle yan yana farkı ve kaynak ekliyken ek katkısı."""
-    out: list[str] = []
-    seen: list[Layout] = []
-    for o in ranked:
-        c, lay = o.layout_change, o.scenario.layout
-        if c is None or lay is None or lay in seen:
-            continue
-        seen.append(lay)
-        label = o.scenario.layout_label or lay.name
-        if c.baseline_distance_m_per_hour > 0:
-            pct = (c.baseline_distance_m_per_hour - c.distance_m_per_hour) / c.baseline_distance_m_per_hour * 100
-            out.append(f"Yeni yerleşim ({label}) yüklü taşıma mesafesini %{_tr(abs(pct), 0)} {'azaltıyor' if pct >= 0 else 'artırıyor'} "
-                       f"({_tr(c.baseline_distance_m_per_hour, 0)} m/saatten {_tr(c.distance_m_per_hour, 0)} m/saate); "
-                       f"{len(c.moved_station_ids)} istasyon yer değiştiriyor.")
-    alone = next((o for o in ranked if o.scenario.layout is not None and not o.scenario.changes_resources), None)
-    single = next((o for o in ranked if o.scenario.layout is None and _size(o) == 1), None)
+    new = [o for o in ranked if o.scenario.layout is not None]
+    old = [o for o in ranked if o.scenario.layout is None]
+    out = [_distance_sentence(o) for i, o in enumerate(new)
+           if all(o.scenario.layout != x.scenario.layout for x in new[:i])]               # her yerleşim bir kez
+
+    alone = next((o for o in new if not o.scenario.changes_resources), None)
+    single = next((o for o in old if _size(o) == 1 and 1 in [n for d in _adds(o.scenario) for n in d.values()]), None)
     if alone and single and any((d := o.delta("throughput_per_hour")).significant and d.mean > 0 for o in (alone, single)):
-        d = _pair(alone, single)
-        if d.significant:
-            win, lose = (single, alone) if d.mean > 0 else (alone, single)
-            d = _pair(lose, win)
-            out.append(f"{win.scenario.name} seçeneği, {lose.scenario.name} seçeneğine göre saatte {_tr(d.mean)} adet daha fazla "
-                       f"üretiyor ({_range(d)}).")
-        else:
-            out.append(f"{single.scenario.name} ile {alone.scenario.name} arasında verim açısından anlamlı fark yok.")
-    for o in ranked:
-        sc = o.scenario
-        same = next((x for x in ranked if sc.layout is not None and sc.changes_resources and x.scenario.layout is None
-                     and (x.scenario.vehicle_delta, x.scenario.station_capacity_delta) == (sc.vehicle_delta, sc.station_capacity_delta)), None)
+        lose, win = (alone, single) if _pair(alone, single).mean > 0 else (single, alone)
+        d = _pair(lose, win)
+        out.append(f"{win.scenario.name} seçeneği, {lose.scenario.name} seçeneğine göre saatte {_tr(d.mean)} adet daha fazla "
+                   f"üretiyor ({_range(d)})." if d.significant else
+                   f"{single.scenario.name} ile {alone.scenario.name} arasında verim açısından anlamlı fark yok.")
+
+    for o in new:
+        same = next((x for x in old if o.scenario.changes_resources and _adds(x.scenario) == _adds(o.scenario)), None)
         if same:
-            d, label = _pair(same, o), sc.layout_label or sc.layout.name
-            out.append(f"{same.scenario.name} varken yeni yerleşimin ({label}) " + (
+            d = _pair(same, o)
+            out.append(f"{same.scenario.name} varken yeni yerleşimin ({_label(o)}) " + (
                 f"ek katkısı {signed(d.mean)} adet/saat ({_range(d)})." if d.significant else "verime anlamlı ek katkısı yok."))
     return out
+
+
+def _label(o: ScenarioOutcome) -> str:
+    return o.scenario.layout_label or o.scenario.layout.name
+
+
+def _distance_sentence(o: ScenarioOutcome) -> str:
+    c = o.layout_change
+    d0, d1 = c.baseline_distance_m_per_hour, c.distance_m_per_hour
+    share = f"%{_tr(abs(d0 - d1) / d0 * 100, 0)} " if d0 > 0 else ""
+    return (f"Yeni yerleşim ({_label(o)}) yüklü taşıma mesafesini {share}{'azaltıyor' if d1 <= d0 else 'artırıyor'} "
+            f"({_tr(d0, 0)} m/saatten {_tr(d1, 0)} m/saate); {len(c.moved_station_ids)} istasyon yer değiştiriyor.")
 
 
 def _machine_does_not_help(names: dict[str, str], base: SimResult, ranked: list[ScenarioOutcome]) -> list[str]:

@@ -40,7 +40,7 @@ Gerçek bağlantıyı bir kez sınamak için: `RUN_GEMINI_LIVE=1 pytest tests/ma
 - **Layout düzenleme:** *Layout Designer* sayfası; koordinat girişiyle istasyon ekle/taşı/döndür/sil. Çakışma ve ihlaller kırmızı gösterilir; geçersiz taslak kaydedilmez (veya açık onay ister).
 - **Spaghetti Chart:** *Spaghetti Analysis* sayfası; ağ rotaları koridor grafı üzerinde A* ile bulunur. Araç filtresi, ısı haritası, önce/sonra.
 - **Simülasyon:** üst çubukta *Run Simulation* (varsayılan 8 saat, seed 42). Olay logu, KPI'lar, darboğaz. Araç ve operatörler bir sonraki işe koridor üzerinden **boş** gider; bu yol süreye ve doluluğa girer (*Simulation* sayfasındaki "Boş seyri modelle" kutusuyla kapatılabilir).
-- **Kaynak senaryoları:** *Scenario Comparison* sayfası; "+1 operatör", "+1 forklift", "+1 makine" gibi seçenekleri veya kendi adet farklarını 20 tekrarla mevcut duruma karşı dener, farkı %95 aralığıyla gösterir. Son deney rapora ve Excel'e eklenir.
+- **Kaynak ve yerleşim senaryoları:** *Scenario Comparison* sayfası; "+1 operatör", "+1 makine", "Yeni yerleşim (Alternatif 2)" gibi seçenekleri veya kendi kombinasyonunu 20 tekrarla mevcut duruma karşı dener, farkı %95 aralığıyla gösterir. Yeni yerleşimler *Optimize* çalıştırılınca listeye gelir. Son deney rapora ve Excel'e eklenir.
 - **Optimizasyon:** *Optimize* (swap, local search, simulated annealing, OR-Tools); yalnız `validate_layout`'tan geçen ≥3 alternatif, aynı seed ile simüle edilir.
 - **Rapor:** *Reports* sayfası; HTML, PDF, Excel, PNG.
 - **AI:** sağ panele yaz, örn. *"Bu tesisi analiz et"*. Layout değiştiren öneriler **onay bekler** (Onayla/Reddet).
@@ -62,4 +62,4 @@ Kalan dosyalar dördüncü parçadır. Gemini testleri gerçek API kullanmaz (`t
 Bkz. `ARCHITECTURE.md`, `docs/architecture.md`, `docs/data_model.md`, `docs/simulation_methodology.md`.
 
 ## Sınırlamalar (dürüstçe)
-Simülasyonda **modellenmeyenler**: arıza, trafik çakışması, vardiya, iş öncelikleri (her sonuçta `not_modelled` ile belirtilir). Kaynak senaryoları yatırım ve işçilik maliyetini, eklenen makinenin kaplayacağı alanı hesaba katmaz. Lead time şu an cycle time ile aynıdır. ROI hesaplanamaz (yatırım maliyeti şemada yok); tasarruf yalnız taşıma maliyetinden (yüklü + boş mesafe) ve yalnız maliyet verisi girilmişse hesaplanır. Google Sheets/Drive yalnız arayüz olarak hazırdır (OAuth bağlı değil).
+Simülasyonda **modellenmeyenler**: arıza, trafik çakışması, vardiya, iş öncelikleri (her sonuçta `not_modelled` ile belirtilir). Senaryolar yatırım ve işçilik maliyetini, istasyonları taşımanın maliyetini ve duruşunu, eklenen makinenin kaplayacağı alanı hesaba katmaz. Lead time şu an cycle time ile aynıdır. ROI hesaplanamaz (yatırım maliyeti şemada yok); tasarruf yalnız taşıma maliyetinden (yüklü + boş mesafe) ve yalnız maliyet verisi girilmişse hesaplanır. Google Sheets/Drive yalnız arayüz olarak hazırdır (OAuth bağlı değil).

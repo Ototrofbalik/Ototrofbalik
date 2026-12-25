@@ -53,14 +53,18 @@ Simülasyon `duration_s`'ye kadar koşar; istatistikler `[warmup_s, duration_s]`
 arıza, trafik çakışması / koridor kapasitesi, vardiya, iş öncelikleri (geliş sırası, FIFO). Boş seyir kapatılırsa o da listelenir. Ayrıca: sıra bağımlı hazırlık, ürün karması önceliği, park yerine dönüş, araçların işleri birleştirmesi.
 Rota modu `network` değilse (`euclidean`/`manhattan`) sonuç notlarında mesafelerin yaklaşık olduğu belirtilir.
 
-## 7. Kaynak senaryoları (`experiments.py`)
+## 7. Kaynak ve yerleşim senaryoları (`experiments.py`)
 
-Soru: "bir operatör / araç / makine eklersem ne olur?" Senaryo, mevcut duruma göre adet farkıdır (`ResourceScenario`: araç türü başına ve istasyon başına). Yerleşim ve rotalar değişmez.
+Soru: "bir operatör / araç / makine eklersem ya da yerleşimi değiştirirsem ne olur?" Senaryo, mevcut duruma göre adet farkı (`ResourceScenario`: araç türü ve istasyon başına), yeni bir yerleşim veya ikisi birdendir.
+
+- **Yeni yerleşim**, son optimizasyonun bir alternatifidir ve senaryoda tam olarak saklanır; aynı kimlikli alternatif sonradan değişirse eski sonuç yenisine mal edilmez (`layouts_outdated`, `layout_effect` birebir eşitlik arar). Rotalar ve D_total bu yerleşim için yeniden hesaplanır (`LayoutChange`).
+- Yerleşim hiçbir koşu başlamadan denetlenir: `validate_layout` hatasız olmalı ve istasyonların yalnız konumu/yönü farklı olmalı. Kapasite veya süre de değişmişse etki yerleşime yazılamaz, senaryo reddedilir.
+- **Yan yana fark:** iki senaryo da aynı seed'lerle koştuğu için "+1 operatör mü, yeni yerleşim mi" farkı ve "operatör ekliyken yerleşimin ek katkısı" doğrudan replikasyon çiftlerinden hesaplanır; iki ayrı aralığın karşılaştırılmasından çıkarılmaz.
 
 - Mevcut durum ve her senaryo **aynı seed'lerle** `n` replikasyon koşulur (varsayılan 20). Replikasyon `i`'de varışlar ve işlem süresi çarpanları iki tarafta aynıdır (CRN).
 - Fark, replikasyon çiftleri üzerinden hesaplanır: `d_i = senaryo_i - mevcut_i`; aralık = ortalama(d) ± t(0.975, n-1) x s_d / sqrt(n). Aralık sıfırı içeriyorsa fark "belirsiz"dir, iyi/kötü denmez.
 - İşlem süreleri varsayılan olarak ±%20 üçgen dağılımla değişir. Sabit süreler operatör havuzu doyduğunda yapay bir faz kilitlenmesi yaratabilir (demoda aynı sistem sabit sürelerle 5,63, değişken sürelerle 6,19 adet/saat verir).
 - Toplam mesafeler üretimle birlikte büyüdüğü için senaryoda iyi/kötü sayılmaz.
-- `findings` cümleleri yalnız hesaplanmış sayılardan kurulur: en çok artıran, daha az eklemeyle kazancın en az %80'ini veren, darboğaz görünen istasyona makine eklemenin işe yaramaması, anlamlı fark olmayanlar.
-- Sınırlar: eklenen makinenin kapladığı alan yerleşimde kontrol edilmez; yatırım ve işçilik maliyeti yoktur; aralıklar senaryo başınadır (çoklu karşılaştırma düzeltmesi yok); vardiya boş sistemle başlar.
+- `findings` cümleleri yalnız hesaplanmış sayılardan kurulur: en çok artıran, daha az değişiklikle kazancın en az %80'ini veren (yerleşim değişikliği yalnız en iyi senaryonun da parçasıysa daha az sayılır), yerleşimin mesafe etkisi ve yan yana farklar, darboğaz görünen istasyona makine eklemenin işe yaramaması, anlamlı fark olmayanlar.
+- Sınırlar: istasyonları taşımanın maliyeti ve taşıma sırasındaki üretim duruşu yoktur; eklenen makinenin kapladığı alan yerleşimde kontrol edilmez; yatırım ve işçilik maliyeti yoktur; aralıklar senaryo başınadır (çoklu karşılaştırma düzeltmesi yok); vardiya boş sistemle başlar.
 - Deney `scenario_experiments` tablosuna yazılır; `simulation_runs`'a yazılmaz, böylece son simülasyon mevcut durum olarak kalır. Proje ayarı değişmez.

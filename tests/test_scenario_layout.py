@@ -108,6 +108,15 @@ def test_side_by_side_sentences_match_hand_calculation(exp, best):
         assert line == f"op varken yeni yerleşimin ({best.short_name}) verime anlamlı ek katkısı yok."
 
 
+def test_pairing_ignores_zero_entries_and_removals(exp, best):
+    """{operatör: 1, forklift: 0} ile {operatör: 1} aynı eklemedir; adet azaltma 'ekleme' diye karşılaştırılmaz."""
+    o = _by_id(exp)
+    zero = o["op+lay"].model_copy(update={"scenario": sc("op+lay", best, v={OP: 1, VehicleType.FORKLIFT: 0})})
+    assert experiments._layout_findings([zero, o["op"], o["lay"]]) == experiments._layout_findings([o["op+lay"], o["op"], o["lay"]])
+    less = o["op"].model_copy(update={"scenario": sc("eksi-bir", v={OP: -1})})
+    assert not any("eksi-bir" in f for f in experiments._layout_findings([o["lay"], less]))
+
+
 def test_layout_is_not_called_a_smaller_change_than_adding_people(exp):
     """7 istasyon taşımak, 'daha az değişiklik' diye önerilmez; önerilen seçenek en iyinin parçası olmalı."""
     o = _by_id(exp)

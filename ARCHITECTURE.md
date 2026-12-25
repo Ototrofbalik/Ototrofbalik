@@ -72,7 +72,7 @@ Her ajan ayrı **git worktree**'de çalışır (branch `agent/<ad>`); Master bir
 ## 5. Gemini Agent
 
 `user → GeminiClient(function calling) → ToolExecutor(validate args via Pydantic, max N call, task_id log) → services/domain → ToolResult → Gemini açıklaması`.
-- 18 tool adı master prompt §5 ile aynı; ek olarak `run_resource_scenarios` (operatör/araç/makine senaryoları, salt hesap). Layout değiştiren tool'lar (`update_workstation`, `optimize_factory_layout` uygulaması, `import_factory_layout`) `NEEDS_APPROVAL` + `PendingChange` döner; kalıcı yazma yalnız onaydan sonra.
+- 18 tool adı master prompt §5 ile aynı; ek olarak `run_resource_scenarios` (operatör/araç/makine ve en iyi yerleşim senaryoları, salt hesap). Layout değiştiren tool'lar (`update_workstation`, `optimize_factory_layout` uygulaması, `import_factory_layout`) `NEEDS_APPROVAL` + `PendingChange` döner; kalıcı yazma yalnız onaydan sonra.
 - API: yalnız `.env`; anahtar loglanmaz; durum göstergesi `GeminiStatus`; istek/token sayacı, günlük bütçe, backoff, timeout, yerel önbellek.
 - Dış API'ye veri gitmeden önce tek seferlik kullanıcı onayı (`settings.external_data_consent`).
 - Testler `FakeGeminiClient` ile; gerçek bağlantı `tests/manual/test_gemini_live.py` (varsayılan atlanır).
@@ -81,7 +81,7 @@ Her ajan ayrı **git worktree**'de çalışır (branch `agent/<ad>`); Master bir
 ## 6. Simülasyon/Optimizasyon dürüstlüğü
 
 - Modellenmeyenler (`SimResult.not_modelled`) açıkça belirtilir; modellenmiş gibi gösterilmez.
-- CRN: varış ve işlem süresi RNG'leri ayrı `numpy.random.Generator(seed)`; senaryolar aynı seed. Kaynak senaryolarında fark eşleştirilmiş %95 aralıkla verilir; aralık sıfırı içeriyorsa iyi/kötü denmez.
+- CRN: varış ve işlem süresi RNG'leri ayrı `numpy.random.Generator(seed)`; senaryolar aynı seed. Kaynak ve yerleşim senaryolarında fark eşleştirilmiş %95 aralıkla verilir; aralık sıfırı içeriyorsa iyi/kötü denmez.
 - Yalnız birinde boş seyir modellenen iki koşu karşılaştırılırsa (`ScenarioComparison.comparable=False`) iyileşme ve tasarruf iddiası yapılmaz.
 - Tasarruf/ROI: `Project.cost is None` ise `None` döner.
 - Rapordaki her sayı `build_report_context` içinde nesnelerden okunur; QA testi rapor↔hesap tutarlılığını doğrular.
