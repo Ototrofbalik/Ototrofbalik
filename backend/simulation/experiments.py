@@ -386,8 +386,10 @@ def _machine_on_top(names: dict[str, str], ranked: list[ScenarioOutcome]) -> lis
             continue
         extra = ", ".join(f"{n:+d} makine ({names.get(s, s)})" for s, n in machines.items())
         d = _pair(same, o)
-        out.append(f"{same.scenario.name} varken {extra} " + (
-            f"verime {signed(d.mean)} adet/saat daha katıyor ({_range(d)})." if d.significant else "verime anlamlı ek katkı sağlamıyor."))
+        effect = ("verime anlamlı ek katkı sağlamıyor" if not d.significant else
+                  f"verime {signed(d.mean)} adet/saat daha katıyor ({_range(d)})" if d.mean > 0 else
+                  f"verimi {signed(-d.mean)[1:]} adet/saat düşürüyor ({_range(d)})")
+        out.append(f"{same.scenario.name} varken {extra} {effect}.")
     return out
 
 

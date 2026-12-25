@@ -93,6 +93,10 @@ def test_finding_gives_the_machine_its_own_contribution(exp):
     one, _, both, two, _ = exp.outcomes
     assert _machine_on_top({"drill": "Drilling"}, [two, one, both]) == [line]                  # daha verimli başka senaryo değil, aynı ekleme
     assert _machine_on_top({}, [two, both]) == []
+    swapped = [one.model_copy(update={"sim": both.sim}), both.model_copy(update={"sim": one.sim})]          # makine verimi düşürseydi
+    loss, lo, hi = (f"{x:.2f}".replace(".", ",") for x in (mean(d), -mean(d) - half, -mean(d) + half))
+    assert _machine_on_top({"drill": "Drilling"}, swapped) == [
+        f"+1 operatör varken +1 makine (Drilling) verimi {loss} adet/saat düşürüyor (%95 aralık {lo} ile {hi})."]
 
 
 def test_long_intervals_without_any_failure_are_said_so():
